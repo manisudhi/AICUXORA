@@ -19,6 +19,7 @@ const NOMINAL_LENGTH: Record<VehicleType, number> = {
 };
 
 const MAX_INSTANCES = 512;
+const MAX_AMBULANCE_FX = 16;
 
 interface ParsedVehiclePose {
   id: string;
@@ -162,6 +163,14 @@ export class VehicleManager {
   private readonly material: THREE.MeshStandardMaterial;
   private readonly dummy = new THREE.Object3D();
 
+  private readonly ambFxGroup = new THREE.Group();
+  private readonly ambRings: THREE.Mesh[] = [];
+  private readonly ambBeacons: THREE.Mesh[] = [];
+  private readonly ambRingGeom: THREE.RingGeometry;
+  private readonly ambBeaconGeom: THREE.SphereGeometry;
+  private readonly ambRingMat: THREE.MeshBasicMaterial;
+  private readonly ambBeaconMat: THREE.MeshBasicMaterial;
+
   private prevFrame: BufferedFrame | null = null;
   private currFrame: BufferedFrame | null = null;
   private activeAmbulancePos: THREE.Vector3 | null = null;
@@ -186,6 +195,37 @@ export class VehicleManager {
       meshesPartial[vtype] = im;
     }
     this.meshes = meshesPartial;
+
+    // Ambulance highlight pool: glowing ground ring + roof beacon
+    this.ambRingGeom = new THREE.RingGeometry(2.8, 3.9, 32);
+    this.ambRingGeom.rotateX(-Math.PI / 2);
+    this.ambBeaconGeom = new THREE.SphereGeometry(0.55, 12, 10);
+    this.ambRingMat = new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.ambBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xef4444,
+      transparent: true,
+      opacity: 0.92,
+    });
+    for (let i = 0; i < MAX_AMBULANCE_FX; i++) {
+      const ring = new THREE.Mesh(this.ambRingGeom, this.ambRingMat);
+      ring.visible = false;
+      ring.position.y = 0.06;
+      this.ambFxGroup.add(ring);
+      this.ambRings.push(ring);
+
+      const beacon = new THREE.Mesh(this.ambBeaconGeom, this.ambBeaconMat);
+      beacon.visible = false;
+      beacon.position.y = 3.1;
+      this.ambFxGroup.add(beacon);
+      this.ambBeacons.push(beacon);
+    }
+    this.root.add(this.ambFxGroup);
   }
 
   pushTick(simTime: number, vehicles: VehicleState[]): void {
@@ -216,6 +256,10 @@ export class VehicleManager {
       this.meshes[vtype].count = 0;
       this.meshes[vtype].instanceMatrix.needsUpdate = true;
     }
+    for (let i = 0; i < MAX_AMBULANCE_FX; i++) {
+      this.ambRings[i].visible = false;
+      this.ambBeacons[i].visible = false;
+    }
   }
 
   update(speed: number, paused: boolean): void {
@@ -223,14 +267,19 @@ export class VehicleManager {
       for (const vtype of VEHICLE_TYPES) {
         this.meshes[vtype].count = 0;
       }
+      for (let i = 0; i < MAX_AMBULANCE_FX; i++) {
+        this.ambRings[i].visible = false;
+        this.ambBeacons[i].visible = false;
+      }
       return;
     }
 
     let alpha = 1.0;
+    const now = performance.now();
     if (this.prevFrame && !paused) {
       const simDt = Math.max(0.1, this.currFrame.simTime - this.prevFrame.simTime);
       const expectedWallMs = (simDt * 1000.0) / Math.max(0.5, speed);
-      const elapsedMs = performance.now() - this.currFrame.arrivedAt;
+      const elapsedMs = now - this.currFrame.arrivedAt;
       // Interpolate between prevFrame and currFrame; never extrapolate (> 1.0)
       alpha = Math.min(1.0, Math.max(0.0, elapsedMs / Math.max(40.0, expectedWallMs)));
     }
@@ -244,6 +293,9 @@ export class VehicleManager {
     };
 
     let firstAmbPos: THREE.Vector3 | null = null;
+    let ambFxCount = 0;
+    const pulse = 1.0 + 0.18 * Math.sin(now * 0.009);
+    this.ambBeaconMat.color.setHex(Math.sin(now * 0.012) >= 0 ? 0xef4444 : 0x38bdf8);
 
     for (const [vid, curr] of this.currFrame.vehicles.entries()) {
       const idx = counts[curr.type];
@@ -268,9 +320,27 @@ export class VehicleManager {
       this.meshes[curr.type].setMatrixAt(idx, this.dummy.matrix);
       counts[curr.type] = idx + 1;
 
-      if (curr.type === "ambulance" && firstAmbPos === null) {
-        firstAmbPos = new THREE.Vector3(x3, 0.0, z3);
+      if (curr.type === "ambulance") {
+        if (firstAmbPos === null) {
+          firstAmbPos = new THREE.Vector3(x3, 0.0, z3);
+        }
+        if (ambFxCount < MAX_AMBULANCE_FX) {
+          const ring = this.ambRings[ambFxCount];
+          ring.visible = true;
+          ring.position.set(x3, 0.06, z3);
+          ring.scale.set(pulse, pulse, 1.0);
+
+          const beacon = this.ambBeacons[ambFxCount];
+          beacon.visible = true;
+          beacon.position.set(x3, 3.15 + 0.2 * Math.sin(now * 0.008), z3);
+          ambFxCount += 1;
+        }
       }
+    }
+
+    for (let i = ambFxCount; i < MAX_AMBULANCE_FX; i++) {
+      this.ambRings[i].visible = false;
+      this.ambBeacons[i].visible = false;
     }
 
     this.activeAmbulancePos = firstAmbPos;
@@ -288,5 +358,9 @@ export class VehicleManager {
   dispose(): void {
     for (const g of this.geometries) g.dispose();
     this.material.dispose();
+    this.ambRingGeom.dispose();
+    this.ambBeaconGeom.dispose();
+    this.ambRingMat.dispose();
+    this.ambBeaconMat.dispose();
   }
 }

@@ -75,6 +75,7 @@ export interface StatusPayload {
   speed: number;
   paused: boolean;
   sim_time: number;
+  preempted_junctions?: string[];
 }
 
 export interface VehicleState {
@@ -110,6 +111,8 @@ export interface TickMessage {
   vehicles: VehicleState[];
   signals: Record<string, SignalState>;
   kpis: KpiState;
+  ambulance_routes?: Record<string, string[]>;
+  preempted_junctions?: string[];
 }
 
 export interface StatusMessage {
@@ -120,6 +123,7 @@ export interface StatusMessage {
   speed: number;
   paused: boolean;
   sim_time: number;
+  preempted_junctions?: string[];
 }
 
 export interface ResetDoneMessage {
@@ -138,3 +142,28 @@ export type ServerMessage =
   | StatusMessage
   | ResetDoneMessage
   | ErrorMessage;
+
+export interface CompactReplayFrame {
+  t: number;
+  v: [string, number, number, number, number, number][];
+  s: Record<string, [number, string]>;
+  k: KpiState;
+}
+
+export interface ReplaySideData {
+  summary: KpiState;
+  frames: CompactReplayFrame[];
+}
+
+export interface ReplayPayload {
+  scenario: string;
+  seed: number;
+  split: string;
+  horizon: number;
+  vehicle_types: VehicleType[];
+  junctions: string[];
+  route_file: string;
+  route_sha256: string;
+  fixed: ReplaySideData;
+  mappo: ReplaySideData;
+}

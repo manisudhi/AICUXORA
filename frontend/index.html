@@ -13,7 +13,8 @@
     <div id="app">
       <canvas id="scene-canvas"></canvas>
 
-      <header class="top-bar glass">
+      <div class="hud-root">
+        <header class="top-bar glass">
         <div class="brand">
           <span class="brand-dot"></span>
           <span class="brand-title">AICUXORA</span>
@@ -24,6 +25,8 @@
           <span id="conn-badge" class="badge badge-warn">Connecting</span>
           <span class="pill">t = <strong id="sim-time">0.0</strong> s</span>
           <span class="pill"><strong id="fps-val">0</strong> FPS</span>
+          <span id="corridor-timer-pill" class="pill pill-amb hidden">Amb Corridor: <strong id="amb-corridor-val">0.0</strong> s</span>
+          <span id="preempt-banner" class="badge badge-preempt hidden">Rule-based preemption STANDBY</span>
         </div>
 
         <div class="top-controls">
@@ -40,18 +43,20 @@
           </label>
           <button id="btn-overview" class="btn">Overview</button>
           <button id="btn-follow-amb" class="btn">Follow Amb</button>
+          <button id="btn-replay-mode" class="btn btn-accent">Judge Replay</button>
         </div>
       </header>
 
-      <aside class="left-panel glass">
+        <div class="hud-middle">
+          <aside id="left-panel" class="left-panel glass">
         <section class="panel-section">
           <h3>Controller</h3>
           <div id="controller-buttons" class="ctrl-grid">
             <button class="c-btn active" data-ctrl="fixed">Fixed-Time</button>
             <button class="c-btn" data-ctrl="actuated">Actuated</button>
             <button class="c-btn" data-ctrl="maxpressure">Max-Pressure</button>
-            <button class="c-btn" data-ctrl="mappo" disabled title="Requires checkpoints/mappo_best.pt (Phase 4/5)">MAPPO</button>
-            <button class="c-btn" data-ctrl="mappo_preempt" disabled title="Requires checkpoints/mappo_best.pt (Phase 4/5)">MAPPO+Preempt</button>
+            <button class="c-btn" data-ctrl="mappo" disabled title="Requires checkpoints/mappo_best.pt">MAPPO</button>
+            <button class="c-btn" data-ctrl="mappo_preempt" disabled title="Requires checkpoints/mappo_best.pt">MAPPO+Preempt</button>
           </div>
         </section>
 
@@ -77,7 +82,23 @@
         </section>
       </aside>
 
-      <section class="kpi-dock glass">
+      <aside id="chart-panel" class="chart-panel glass">
+        <div class="chart-header">
+          <h3>KPI History</h3>
+          <div class="chart-legend">
+            <span class="leg-pax">PaxWait (s)</span>
+            <span class="leg-q">Queue (veh)</span>
+            <button id="btn-toggle-chart" class="btn-mini">Hide</button>
+          </div>
+        </div>
+        <div id="chart-body">
+          <canvas id="kpi-chart" width="260" height="122"></canvas>
+          <p class="chart-note">Note: values straight after a switch reflect previous controller's queues.</p>
+        </div>
+      </aside>
+        </div>
+
+      <section id="kpi-dock" class="kpi-dock glass">
         <div class="kpi-card">
           <span class="kpi-label">Avg Pax Wait</span>
           <span class="kpi-value"><strong id="kpi-pax-wait">0.0</strong> <small>s/pax</small></span>
@@ -107,6 +128,51 @@
           <span class="kpi-value"><strong id="kpi-teleports">0</strong> <small>veh</small></span>
         </div>
       </section>
+      </div>
+
+      <!-- Side-by-Side Replay Comparison Overlay for Judges -->
+      <div id="replay-overlay" class="replay-overlay hidden">
+        <div class="replay-topbar glass">
+          <div class="brand">
+            <span class="brand-dot"></span>
+            <span class="brand-title">Judge Side-by-Side Replay</span>
+            <span id="replay-label" class="brand-sub">Loading...</span>
+          </div>
+          <div class="top-controls">
+            <button id="replay-play-btn" class="btn btn-primary">Pause</button>
+            <label class="speed-wrap">
+              <span>Speed</span>
+              <input id="replay-speed" type="range" min="0.5" max="10" step="0.5" value="2" />
+              <strong id="replay-speed-val">2.0x</strong>
+            </label>
+            <label class="speed-wrap">
+              <span>Clock</span>
+              <input id="replay-scrubber" type="range" min="0" max="300" step="1" value="0" style="width:140px;" />
+              <strong id="replay-clock">0.0 / 300.0 s</strong>
+            </label>
+            <button id="btn-exit-replay" class="btn btn-danger">Back to Live</button>
+          </div>
+        </div>
+
+        <div class="replay-grid">
+          <div class="replay-pane">
+            <div class="replay-pane-header glass">
+              <strong>Fixed-Time (Tuned)</strong>
+              <span id="replay-fixed-kpis">PaxWait: 0.0 s | Amb: 0.0 s | Q: 0 | Thru: 0</span>
+            </div>
+            <canvas id="replay-canvas-fixed"></canvas>
+          </div>
+          <div class="replay-pane">
+            <div class="replay-pane-header glass">
+              <strong>MAPPO (RL Policy)</strong>
+              <span id="replay-mappo-kpis">PaxWait: 0.0 s | Amb: 0.0 s | Q: 0 | Thru: 0</span>
+            </div>
+            <canvas id="replay-canvas-mappo"></canvas>
+          </div>
+        </div>
+
+        <div id="replay-summary-bar" class="replay-summary glass"></div>
+      </div>
 
       <div id="toast" class="toast hidden"></div>
     </div>

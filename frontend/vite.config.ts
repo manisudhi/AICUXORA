@@ -8,6 +8,7 @@ export default defineConfig({
       "/network": "http://127.0.0.1:8000",
       "/status": "http://127.0.0.1:8000",
       "/health": "http://127.0.0.1:8000",
+      "/replay": "http://127.0.0.1:8000",
       "/ws": {
         target: "ws://127.0.0.1:8000",
         ws: true

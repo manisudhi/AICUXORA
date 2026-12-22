@@ -10,6 +10,8 @@ import type {
 export interface CityBuildResult {
   root: THREE.Group;
   updateSignals: (signals: Record<string, SignalState>) => void;
+  updateAmbulanceRoutes: (routes: Record<string, string[]>) => void;
+  pulseEffects: (nowMs: number) => void;
   setQuality: (preset: QualityPreset) => void;
   dispose: () => void;
 }
@@ -370,6 +372,33 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
   addMergedLayer(whiteMarkGeoms, 0xe2e8f0, 0.75, false, root);
   addMergedLayer(yellowMarkGeoms, 0xfacc15, 0.75, false, root);
 
+  // 1b. Pre-built ambulance route tint overlays per edge_id (zero per-tick allocations)
+  const routeHighlightGroup = new THREE.Group();
+  root.add(routeHighlightGroup);
+  const routeHighlightMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    })
+  );
+  const edgeRouteMeshes = new Map<string, THREE.Mesh>();
+  for (const [edgeId, edgeLanes] of lanesByEdge.entries()) {
+    const parts: THREE.BufferGeometry[] = [];
+    for (const lane of edgeLanes) {
+      const g = makeRibbonGeometry(lane.shape, lane.width * 0.92, 0.032);
+      if (g) parts.push(g);
+    }
+    if (parts.length === 0) continue;
+    const merged = track(mergeGeometries(parts, false));
+    for (const p of parts) p.dispose();
+    const mesh = new THREE.Mesh(merged, routeHighlightMat);
+    mesh.visible = false;
+    routeHighlightGroup.add(mesh);
+    edgeRouteMeshes.set(edgeId, mesh);
+  }
+
   // 2. Traffic Signal Poles & Per-Link Lamps (including right-turn arrows)
   const poleGeoms: THREE.BufferGeometry[] = [];
   const housingGeoms: THREE.BufferGeometry[] = [];
@@ -633,9 +662,27 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     }
   };
 
+  const updateAmbulanceRoutes = (routes: Record<string, string[]>) => {
+    const activeEdges = new Set<string>();
+    for (const edgeList of Object.values(routes)) {
+      for (const eid of edgeList) {
+        activeEdges.add(eid);
+      }
+    }
+    for (const [eid, mesh] of edgeRouteMeshes.entries()) {
+      mesh.visible = activeEdges.has(eid);
+    }
+  };
+
+  const pulseEffects = (nowMs: number) => {
+    routeHighlightMat.opacity = 0.34 + 0.16 * Math.sin(nowMs * 0.006);
+  };
+
   return {
     root,
     updateSignals,
+    updateAmbulanceRoutes,
+    pulseEffects,
     setQuality,
     dispose: () => {
       for (const d of disposables) d.dispose();

@@ -1,13 +1,60 @@
 # HANDOFF — AICUXORA (PS-03)
 
 ## Latest Completed Turn
-- **Turn**: T4 (Person 2 — MARL and RL)
-- **Commit Message**: `[Phase 4 - Person 2] MAPPO and IPPO training and checkpoints`
-- **Next Turn**: **T5 (Person 3 — Backend and 3D)**
+- **Turn**: T5 (Person 3 — Backend and 3D)
+- **Commit Message**: `[Phase 5 - Person 3] Live MAPPO controller and demo polish`
+- **Next Turn**: **T6 (Person 1 — Simulation and QA)**
 
 ---
 
-## What Changed in Turn T4
+## What Changed in Turn T5
+1. Implemented CPU MARL inference controller (`marl/infer.py`):
+   - `MARLController` (alias `RLController`, subclasses `BaseController`) loads any checkpoint (`mappo_best.pt`, `ippo_best.pt`, `ippo_coop_best.pt`) on CPU with `weights_only=True`.
+   - Validates `ckpt["obs_dim"] == OBS_DIM` and `num_actions == NUM_PHASES` with explicit `ValueError` on mismatch, applies saved `RunningMeanStd` `obs_norm`, applies `info["action_mask"]`, and takes deterministic `argmax`.
+   - Verified 100% action parity with `marl.model.select_policy_actions` across all 3 checkpoints.
+2. Implemented rule-based ambulance preemption (`baselines/preemption.py`):
+   - `PreemptionWrapper` wraps any `BaseController` using `info["ambulances"]` and `movement_to_phase(approach, movement)` (`0=EW_tl`, `1=NS_tl`, `2=EW_r`, `3=NS_r`).
+   - Activates below `eta_threshold` (default `15.0 s`), selects smallest ETA first per junction, obeys yellow/all-red/`min_green` via `action_mask`, uses `env.set_preemption(jid, True)` only to pass `max_green` while approaching, releases immediately via `env.set_preemption(jid, False)` once passed, and mirrors `max_green` mask release to the wrapped policy.
+3. Updated backend (`backend/sim_process.py`, `backend/server.py`):
+   - Enabled live switching across all 5 modes (`fixed`, `actuated`, `maxpressure`, `mappo`, `mappo_preempt`) without restarting SUMO; clears any preemption overrides on switch or reset.
+   - Streams `ambulance_routes` and `preempted_junctions` on ticks while keeping Fixed Contract #5 keys intact; exposes `GET /replay` for judge side-by-side comparison.
+4. Recorded side-by-side judge replay (`scripts/record_replay.py` -> `results/replay/comparison.json.gz`, `161.9 KB`, `results/replay/manifest.json`):
+   - Pre-selected scenario/seed before viewing results: `ambulance_frequent`, `split="test"`, `seed=100`, `horizon=300 s`, identical `.rou.xml` SHA-256 verified.
+   - Recorded outcomes (`300 s`): Fixed-Time `avg_passenger_wait=55.01 s`, `ambulance_delay=39.25 s`, `corridor_time=89.53 s`, `avg_queue=18.40`, `throughput=64` vs MAPPO `avg_passenger_wait=41.99 s`, `ambulance_delay=14.45 s`, `corridor_time=75.46 s`, `avg_queue=15.38`, `throughput=66`.
+5. Polished Three.js 3D viewer (`frontend/`):
+   - Pulsing ambulance beacon & ground ring (`frontend/src/scene/vehicles.ts`), cyan route edge highlighting (`frontend/src/scene/city.ts`), live ambulance corridor timer, and `"Rule-based preemption ACTIVE: ..."` HUD banner.
+   - Rolling KPI History canvas chart (`frontend/src/ui/kpiChart.ts`) with vertical dashed controller-switch markers and queue-carryover note.
+   - Side-by-Side Judge Replay overlay (`frontend/src/ui/replayView.ts`) playing Fixed-Time vs MAPPO on one shared clock with synchronized cameras, timeline scrubber, and episode KPI summary.
+6. Added `scripts/smoke_phase5.py` and Turn T5 verification screenshots under `docs/screenshots/`.
+
+---
+
+## Demo Launch Commands & Ports (for Person 1 — Turn T6 `run_demo.py`)
+- **Backend (FastAPI + spawned SUMO)**:
+  ```bash
+  uvicorn backend.server:app --host 127.0.0.1 --port 8000
+  ```
+  - Port: `8000` (REST `/health`, `/network`, `/status`, `/replay`; WebSocket `ws://127.0.0.1:8000/ws`)
+- **Frontend (Vite dev server or preview)**:
+  ```bash
+  cd frontend && npm install && npm run dev -- --host 127.0.0.1 --port 5173
+  ```
+  - Port: `5173` (proxies `/network`, `/status`, `/health`, `/replay`, and `/ws` to `127.0.0.1:8000`)
+  - Production build check: `cd frontend && npm run build`
+- **Verification**:
+  ```bash
+  python scripts/smoke_phase5.py
+  ```
+
+### Short Demo Script for Judges
+1. Open `http://127.0.0.1:5173/` (`1366x768` or larger). Start on **Fixed-Time** (`mixed`, seed `0`) and point out left-hand Indian sublane traffic (`two_wheeler`, `auto_rickshaw`, `car`, `bus`, `ambulance`) and KPI dock.
+2. Click **MAPPO** live (no restart) and show the controller-switch vertical marker on the **KPI History** chart.
+3. Click **MAPPO+Preempt**, then **Spawn Ambulance**: observe the pulsing beacon/ring, cyan tinted corridor route, **Amb Corridor** timer, and **Rule-based preemption ACTIVE** junction banner; click **Follow Amb** to track it through the green wave.
+4. Click **Judge Replay** in the top bar to play **Fixed-Time vs MAPPO** side by side on a shared clock (`ambulance_frequent`, unseen `test` seed `100`, `300 s`).
+
+---
+
+## Previous Turn: T4 (Person 2 — MARL and RL)
 1. Added `torch==2.16.0` and `matplotlib==3.11.2` to `requirements.txt`.
 2. Created `marl/` package (custom PyTorch PPO, no RLlib):
    - `marl/__init__.py` — exports `Actor`, `CentralCritic`, `LocalCritic`, `RunningMeanStd`, `PPOTrainer`, `load_policy_checkpoint`.
@@ -97,11 +144,12 @@ All three RL policies beat both Fixed-Time and Max-Pressure with 0 teleports and
 
 ---
 
-## Known Weaknesses / Honest Notes
-- **IPPO outperformed MAPPO at this 26,880-step budget**: `IPPO` (`47.78 s`, `amb_delay=22.84 s`) beat both `IPPO-coop` (`48.89 s`, `amb_delay=35.65 s`) and `MAPPO` (`52.93 s`, `amb_delay=36.12 s`) on validation. Two likely causes: (1) sample efficiency — `IPPO`'s shared compact local critic (`107→2×128→1`) gets `6×` more samples per parameter than `MAPPO`'s centralized critic (`656→2×256→6`); (2) sharper ambulance credit assignment — mixing neighbor rewards (`β=0.8`) dilutes the `-200` ambulance delay signal for the specific junction holding the ambulance.
+## Known Weaknesses / Honest Notes (Turn T5 & Turn T4)
+- **Preemption vs `min_green`/clearance**: `PreemptionWrapper` strictly obeys `min_green=10 s`, `3 s` yellow, and `2 s` all-red, so preemption begins switching as soon as the current phase's `min_green` elapses and holds past `max_green=60 s` until the ambulance clears that junction.
+- **IPPO outperformed MAPPO at the 26,880-step Turn T4 budget**: `IPPO` (`47.78 s`, `amb_delay=22.84 s`) beat both `IPPO-coop` (`48.89 s`, `amb_delay=35.65 s`) and `MAPPO` (`52.93 s`, `amb_delay=36.12 s`) on validation. Two likely causes: (1) sample efficiency — `IPPO`'s shared compact local critic (`107→2×128→1`) gets `6×` more samples per parameter than `MAPPO`'s centralized critic (`656→2×256→6`); (2) sharper ambulance credit assignment — mixing neighbor rewards (`β=0.8`) dilutes the `-200` ambulance delay signal for the specific junction holding the ambulance.
 - **Training is still not fully saturated**: final approx KL remained low (`~0.0016–0.0021` vs `target_kl=0.015`) and entropy was `~0.23–0.29`, so longer training or a higher learning rate could improve `MAPPO` further.
 - **Single training seed (`seed=0`)**: variance across RL training seeds has not yet been quantified; evaluation variance across unseen test scenarios and 5 seeds will be measured in Turn T6.
-- **No known bugs or test failures**: `smoke_phase3.py` and `smoke_phase4.py` both passed after all code-review fixes.
+- **No known bugs or test failures**: `smoke_phase4.py`, `smoke_phase5.py`, and `frontend` `npm run build` all passed cleanly.
 
 ---
 

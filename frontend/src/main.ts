@@ -13,6 +13,8 @@ import type {
   SignalState,
   StatusPayload,
 } from "./types";
+import { KpiHistoryChart } from "./ui/kpiChart";
+import { JudgeReplayController } from "./ui/replayView";
 
 const PHASE_SHORT_NAMES: Record<number, string> = {
   0: "EW Thru+L",
@@ -28,17 +30,34 @@ const canvas = document.getElementById("scene-canvas") as HTMLCanvasElement;
 const connBadge = document.getElementById("conn-badge") as HTMLSpanElement;
 const simTimeEl = document.getElementById("sim-time") as HTMLElement;
 const fpsValEl = document.getElementById("fps-val") as HTMLElement;
+const corridorPill = document.getElementById("corridor-timer-pill") as HTMLSpanElement;
+const ambCorridorVal = document.getElementById("amb-corridor-val") as HTMLElement;
+const preemptBanner = document.getElementById("preempt-banner") as HTMLSpanElement;
+
 const btnPause = document.getElementById("btn-pause") as HTMLButtonElement;
 const speedSlider = document.getElementById("speed-slider") as HTMLInputElement;
 const speedValEl = document.getElementById("speed-val") as HTMLElement;
 const btnOverview = document.getElementById("btn-overview") as HTMLButtonElement;
 const btnFollowAmb = document.getElementById("btn-follow-amb") as HTMLButtonElement;
+const btnReplayMode = document.getElementById("btn-replay-mode") as HTMLButtonElement;
+const btnExitReplay = document.getElementById("btn-exit-replay") as HTMLButtonElement;
+const btnToggleChart = document.getElementById("btn-toggle-chart") as HTMLButtonElement;
+const chartBody = document.getElementById("chart-body") as HTMLDivElement;
+
+const leftPanel = document.getElementById("left-panel") as HTMLElement;
+const chartPanel = document.getElementById("chart-panel") as HTMLElement;
+const kpiDock = document.getElementById("kpi-dock") as HTMLElement;
+
 const scenarioSelect = document.getElementById("scenario-select") as HTMLSelectElement;
 const seedInput = document.getElementById("seed-input") as HTMLInputElement;
 const btnReset = document.getElementById("btn-reset") as HTMLButtonElement;
 const btnSpawnAmb = document.getElementById("btn-spawn-amb") as HTMLButtonElement;
 const signalsGrid = document.getElementById("signals-grid") as HTMLDivElement;
 const toastEl = document.getElementById("toast") as HTMLDivElement;
+
+const kpiChart = new KpiHistoryChart(
+  document.getElementById("kpi-chart") as HTMLCanvasElement
+);
 
 const kpiEls = {
   paxWait: document.getElementById("kpi-pax-wait") as HTMLElement,
@@ -89,7 +108,6 @@ controls.maxPolarAngle = Math.PI * 0.47;
 controls.minDistance = 20;
 controls.maxDistance = 1600;
 
-// Balanced Hemisphere + Sun light
 const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x3b473d, 0.95);
 scene.add(hemiLight);
 
@@ -111,11 +129,16 @@ const vehicleManager = new VehicleManager();
 scene.add(vehicleManager.root);
 
 let city: CityBuildResult | null = null;
+let replayCtrl: JudgeReplayController | null = null;
 let networkCenter = new THREE.Vector3(600, 0, -450);
 let currentQuality: QualityPreset = "medium";
 let currentSpeed = 1.0;
+let currentController: string = "fixed";
 let isPaused = false;
 let followAmbulance = false;
+
+// Active ambulance corridor timer tracking (sim seconds from first appearance)
+const activeAmbFirstSeen = new Map<string, number>();
 
 const junctionCards = new Map<
   string,
@@ -182,9 +205,56 @@ function applyQuality(preset: QualityPreset): void {
 }
 
 function updateControllerUi(activeCtrl: ControllerName | string): void {
+  currentController = activeCtrl;
   document.querySelectorAll<HTMLButtonElement>(".c-btn").forEach((btn) => {
     btn.classList.toggle("active", btn.dataset.ctrl === activeCtrl);
   });
+}
+
+function updatePreemptionBanner(preempted: string[] = []): void {
+  if (currentController !== "mappo_preempt" && preempted.length === 0) {
+    preemptBanner.classList.add("hidden");
+    preemptBanner.classList.remove("active");
+    return;
+  }
+  preemptBanner.classList.remove("hidden");
+  if (preempted.length > 0) {
+    preemptBanner.textContent = `Rule-based preemption ACTIVE: ${preempted.join(", ")}`;
+    preemptBanner.classList.add("active");
+  } else {
+    preemptBanner.textContent = "Rule-based preemption STANDBY";
+    preemptBanner.classList.remove("active");
+  }
+}
+
+function updateCorridorTimer(
+  simTime: number,
+  vehicles: Array<{ id: string; type: string }>
+): void {
+  const activeIds = new Set<string>();
+  for (const v of vehicles) {
+    if (v.type === "ambulance") {
+      activeIds.add(v.id);
+      if (!activeAmbFirstSeen.has(v.id)) {
+        activeAmbFirstSeen.set(v.id, simTime);
+      }
+    }
+  }
+  for (const vid of Array.from(activeAmbFirstSeen.keys())) {
+    if (!activeIds.has(vid)) {
+      activeAmbFirstSeen.delete(vid);
+    }
+  }
+  if (activeAmbFirstSeen.size === 0) {
+    corridorPill.classList.add("hidden");
+    return;
+  }
+  let maxElapsed = 0.0;
+  for (const startT of activeAmbFirstSeen.values()) {
+    maxElapsed = Math.max(maxElapsed, Math.max(0.0, simTime - startT));
+  }
+  ambCorridorVal.textContent = maxElapsed.toFixed(1);
+  corridorPill.classList.remove("hidden");
 }
 
 function updatePauseUi(paused: boolean): void {
@@ -243,18 +313,33 @@ const wsClient = new SimWsClient({
     if (msg.type === "tick") {
       simTimeEl.textContent = msg.t.toFixed(1);
       updateControllerUi(msg.controller);
+      updatePreemptionBanner(msg.preempted_junctions ?? []);
+      updateCorridorTimer(msg.t, msg.vehicles);
       vehicleManager.pushTick(msg.t, msg.vehicles);
       city?.updateSignals(msg.signals);
+      city?.updateAmbulanceRoutes(msg.ambulance_routes ?? {});
       updateSignalCards(msg.signals);
       updateKpis(msg.kpis);
+      kpiChart.push(
+        msg.t,
+        String(msg.controller),
+        Number(msg.kpis.avg_passenger_wait ?? 0),
+        Number(msg.kpis.queue ?? 0)
+      );
     } else if (msg.type === "status") {
       updateControllerUi(msg.controller);
+      updatePreemptionBanner(msg.preempted_junctions ?? []);
       updatePauseUi(msg.paused);
       updateSpeedUi(msg.speed);
       scenarioSelect.value = msg.scenario;
       seedInput.value = String(msg.seed);
     } else if (msg.type === "reset_done") {
       vehicleManager.clear();
+      activeAmbFirstSeen.clear();
+      corridorPill.classList.add("hidden");
+      updatePreemptionBanner([]);
+      city?.updateAmbulanceRoutes({});
+      kpiChart.clear();
       updatePauseUi(false);
       simTimeEl.textContent = "0.0";
       if (msg.scenario) scenarioSelect.value = msg.scenario;
@@ -286,20 +371,17 @@ async function bootstrap(): Promise<void> {
 
   city = buildCityScene(network);
   scene.add(city.root);
+  replayCtrl = new JudgeReplayController(network);
   buildJunctionCards(network.junctions_order);
   applyQuality(currentQuality);
   setOverviewCamera();
 
-  // Enable/disable MAPPO modes based on checkpoint availability
   document.querySelectorAll<HTMLButtonElement>(".c-btn").forEach((btn) => {
     const c = btn.dataset.ctrl as ControllerName;
-    if (!status.available_controllers.includes(c)) {
-      btn.disabled = true;
-    } else {
-      btn.disabled = false;
-    }
+    btn.disabled = !status.available_controllers.includes(c);
   });
   updateControllerUi(status.controller);
+  updatePreemptionBanner(status.preempted_junctions ?? []);
   updatePauseUi(status.paused);
   updateSpeedUi(status.speed);
   scenarioSelect.value = status.scenario;
@@ -357,19 +439,51 @@ btnFollowAmb.addEventListener("click", () => {
   }
 });
 
+btnToggleChart.addEventListener("click", () => {
+  const collapsed = chartBody.classList.toggle("hidden");
+  btnToggleChart.textContent = collapsed ? "Show" : "Hide";
+});
+
+btnReplayMode.addEventListener("click", () => {
+  if (!replayCtrl) return;
+  leftPanel.classList.add("hidden");
+  chartPanel.classList.add("hidden");
+  kpiDock.classList.add("hidden");
+  replayCtrl.open(apiBase).catch((err) => {
+    leftPanel.classList.remove("hidden");
+    chartPanel.classList.remove("hidden");
+    kpiDock.classList.remove("hidden");
+    showToast(err instanceof Error ? err.message : "Failed to open replay.");
+  });
+});
+
+btnExitReplay.addEventListener("click", () => {
+  replayCtrl?.close();
+  leftPanel.classList.remove("hidden");
+  chartPanel.classList.remove("hidden");
+  kpiDock.classList.remove("hidden");
+});
+
 window.addEventListener("resize", () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
+  replayCtrl?.resize();
 });
 
-// Animation & FPS loop
 let frameCount = 0;
 let lastFpsSample = performance.now();
 
 function animate(): void {
   requestAnimationFrame(animate);
+
+  if (replayCtrl?.isActive()) {
+    replayCtrl.tickRender();
+    return;
+  }
+
   vehicleManager.update(currentSpeed, isPaused);
+  city?.pulseEffects(performance.now());
 
   if (followAmbulance) {
     const ambPos = vehicleManager.getActiveAmbulancePosition();

@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import queue
 import sys
 from contextlib import asynccontextmanager
+from functools import lru_cache
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
 from env.config import ROOT, SCENARIOS
@@ -90,6 +92,7 @@ class _ServerState:
             "speed": 1.0,
             "paused": False,
             "sim_time": 0.0,
+            "preempted_junctions": [],
         }
 
 
@@ -132,8 +135,9 @@ async def _pump_frames() -> None:
                     _state.status["seed"] = item.get("seed", _state.status["seed"])
                     _state.status["paused"] = False
                     _state.status["sim_time"] = 0.0
+                    _state.status["preempted_junctions"] = []
                 elif msg_type == "status":
-                    for k in ("controller", "scenario", "seed", "speed", "paused", "sim_time"):
+                    for k in ("controller", "scenario", "seed", "speed", "paused", "sim_time", "preempted_junctions"):
                         if k in item:
                             _state.status[k] = item[k]
                 _state.hub.broadcast(json.dumps(item), is_tick=False)
@@ -145,7 +149,8 @@ async def _pump_frames() -> None:
                 _state.status["speed"] = latest_tick.get("speed", _state.status["speed"])
                 _state.status["paused"] = latest_tick.get("paused", _state.status["paused"])
                 _state.status["sim_time"] = latest_tick["t"]
-                # Preserve strict Fixed Contract #5 tick schema
+                _state.status["preempted_junctions"] = latest_tick.get("preempted_junctions", [])
+                # Preserve strict Fixed Contract #5 tick schema + additive Turn T5 fields
                 wire_tick = {
                     "type": "tick",
                     "t": latest_tick["t"],
@@ -153,6 +158,8 @@ async def _pump_frames() -> None:
                     "vehicles": latest_tick["vehicles"],
                     "signals": latest_tick["signals"],
                     "kpis": latest_tick["kpis"],
+                    "ambulance_routes": latest_tick.get("ambulance_routes", {}),
+                    "preempted_junctions": latest_tick.get("preempted_junctions", []),
                 }
                 tick_json = json.dumps(wire_tick)
                 _state.latest_tick_json = tick_json
@@ -218,7 +225,24 @@ async def get_status() -> dict[str, Any]:
         "speed": _state.status["speed"],
         "paused": _state.status["paused"],
         "sim_time": _state.status["sim_time"],
+        "preempted_junctions": _state.status["preempted_junctions"],
     }
+
+
+@lru_cache(maxsize=2)
+def _load_replay_bytes(mtime_ns: int) -> bytes:
+    replay_path = ROOT / "results" / "replay" / "comparison.json.gz"
+    with gzip.open(replay_path, "rb") as fh:
+        return fh.read()
+
+
+@app.get("/replay")
+def get_replay() -> Response:
+    replay_path = ROOT / "results" / "replay" / "comparison.json.gz"
+    if not replay_path.exists():
+        raise HTTPException(status_code=404, detail=f"Replay file not found: {replay_path}")
+    raw = _load_replay_bytes(replay_path.stat().st_mtime_ns)
+    return Response(content=raw, media_type="application/json")
 
 
 @app.websocket("/ws")
