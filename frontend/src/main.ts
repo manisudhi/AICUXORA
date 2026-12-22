@@ -23,8 +23,11 @@ const PHASE_SHORT_NAMES: Record<number, string> = {
   3: "NS Right",
 };
 
+const isViteDev = Boolean(
+  (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+);
 const apiBase =
-  window.location.port === "5173" ? "" : "http://localhost:8000";
+  isViteDev || window.location.port === "5173" ? "" : "http://localhost:8000";
 
 const canvas = document.getElementById("scene-canvas") as HTMLCanvasElement;
 const connBadge = document.getElementById("conn-badge") as HTMLSpanElement;

@@ -17,18 +17,15 @@ export class SimWsClient {
 
   constructor(handlers: WsClientHandlers, url?: string) {
     this.handlers = handlers;
+    const isViteDev = Boolean(
+      (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
+    );
     if (url) {
       this.url = url;
-    } else if (
-      window.location.port === "5173" ||
-      window.location.port === "4173"
-    ) {
-      // Connect via Vite dev proxy or directly to backend port 8000
+    } else if (isViteDev || window.location.port === "5173") {
+      // Connect via Vite dev proxy across any --frontend-port
       const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-      this.url =
-        window.location.port === "5173"
-          ? `${proto}//${window.location.host}/ws`
-          : "ws://localhost:8000/ws";
+      this.url = `${proto}//${window.location.host}/ws`;
     } else {
       this.url = "ws://localhost:8000/ws";
     }

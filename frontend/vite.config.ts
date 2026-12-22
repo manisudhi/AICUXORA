@@ -1,16 +1,19 @@
 import { defineConfig } from "vite";
 
+const backendHttp = process.env.VITE_BACKEND_URL ?? "http://127.0.0.1:8000";
+const backendWs = backendHttp.replace(/^http/, "ws");
+
 export default defineConfig({
   server: {
     port: 5173,
     host: "127.0.0.1",
     proxy: {
-      "/network": "http://127.0.0.1:8000",
-      "/status": "http://127.0.0.1:8000",
-      "/health": "http://127.0.0.1:8000",
-      "/replay": "http://127.0.0.1:8000",
+      "/network": backendHttp,
+      "/status": backendHttp,
+      "/health": backendHttp,
+      "/replay": backendHttp,
       "/ws": {
-        target: "ws://127.0.0.1:8000",
+        target: backendWs,
         ws: true
       }
     }
