@@ -10,12 +10,6 @@ from pathlib import Path
 
 def get_sumo_home() -> Path:
     """Auto-detect SUMO_HOME from installed eclipse-sumo package, env, or PATH."""
-    env_home = os.environ.get("SUMO_HOME")
-    if env_home:
-        p = Path(env_home).resolve()
-        if p.exists():
-            return p
-
     try:
         import sumo  # type: ignore
 
@@ -30,6 +24,12 @@ def get_sumo_home() -> Path:
             return p
     except ImportError:
         pass
+
+    env_home = os.environ.get("SUMO_HOME")
+    if env_home:
+        p = Path(env_home).resolve()
+        if p.exists():
+            return p
 
     which_sumo = shutil.which("sumo")
     if which_sumo:
@@ -73,7 +73,7 @@ def import_traci():
         import libsumo as traci  # type: ignore
 
         return traci, "libsumo"
-    except ImportError:
+    except (ImportError, OSError):
         import traci  # type: ignore
 
         return traci, "traci"

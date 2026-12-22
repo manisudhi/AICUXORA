@@ -20,6 +20,13 @@ ensure_sumo_tools_on_path()
 import sumolib  # type: ignore  # noqa: E402
 
 EXPECTED_VTYPES = {"two_wheeler", "auto_rickshaw", "car", "bus", "ambulance"}
+EXPECTED_PASSENGERS = {
+    "two_wheeler": 1.2,
+    "auto_rickshaw": 2.5,
+    "car": 2.0,
+    "bus": 40.0,
+    "ambulance": 1.0,
+}
 
 
 def verify_network_structure(net_path: Path) -> None:
@@ -33,6 +40,14 @@ def verify_network_structure(net_path: Path) -> None:
     net = sumolib.net.readNet(str(net_path))
     tls_ids = {t.getID() for t in net.getTrafficLights()}
     assert tls_ids == set(JUNCTIONS.keys()), f"Expected {set(JUNCTIONS.keys())}, got {tls_ids}"
+
+    # Verify geometric left-hand driving orientation
+    eb_y = net.getEdge("W1_to_J1").getLane(0).getShape()[0][1]
+    wb_y = net.getEdge("J1_to_W1").getLane(0).getShape()[0][1]
+    assert eb_y > wb_y, f"Expected left-hand EW orientation (EB y > WB y), got {eb_y} <= {wb_y}"
+    nb_x = net.getEdge("J4_to_J1").getLane(0).getShape()[0][0]
+    sb_x = net.getEdge("J1_to_J4").getLane(0).getShape()[0][0]
+    assert nb_x < sb_x, f"Expected left-hand NS orientation (NB x < SB x), got {nb_x} >= {sb_x}"
 
     main_edges = [
         e for e in net.getEdges() if not e.isSpecial() and ".240" not in e.getID()
@@ -49,6 +64,15 @@ def verify_network_structure(net_path: Path) -> None:
         dirs = {c.getDirection() for c in lane2.getOutgoing()}
         assert dirs == {"r"}, f"Pocket lane {lane2.getID()} expected right-turn only, got {dirs}"
 
+    # Verify tls_phases.json link-index mappings and phase definitions
+    tls_phases = json.loads((ROOT / "sumo_net" / "tls_phases.json").read_text(encoding="utf-8"))
+    assert tls_phases["junctions"] == sorted(JUNCTIONS.keys())
+    for jid in JUNCTIONS:
+        meta = tls_phases["tls"][jid]
+        assert len(meta["links"]) == meta["num_links"]
+        assert set(meta["green_states"].keys()) == {"0", "1", "2", "3"}
+        assert set(meta["yellow_states"].keys()) == {"0", "1", "2", "3"}
+
     # Verify bluelight device is OFF in vtypes
     vtypes_root = ET.parse(ROOT / "sumo_net" / "vtypes.add.xml").getroot()
     for vt in vtypes_root.findall("vType"):
@@ -60,6 +84,18 @@ def verify_network_structure(net_path: Path) -> None:
         f"[NET OK] 6 TLS={sorted(tls_ids)}, lefthand=true, "
         f"min_main_len={min_len:.1f}m, 24 right-turn pockets verified."
     )
+
+
+def verify_demand_manifest(manifest: dict) -> None:
+    train_seeds = set(manifest["train_seeds"])
+    test_seeds = set(manifest["test_seeds"])
+    assert train_seeds and test_seeds, "Both train and test seeds must be non-empty"
+    assert train_seeds.isdisjoint(test_seeds), "Train and test seeds must be disjoint"
+    for split, seeds in (("train", train_seeds), ("test", test_seeds)):
+        for scenario in SCENARIOS:
+            for seed in seeds:
+                rel = manifest["files"][split][scenario][str(seed)]["path"]
+                assert (ROOT / rel).exists(), f"Missing demand file: {rel}"
 
 
 def run_scenario_600s(scenario: str, net_path: Path, route_path: Path) -> dict:
@@ -83,18 +119,30 @@ def run_scenario_600s(scenario: str, net_path: Path, route_path: Path) -> dict:
         tls_list = traci.trafficlight.getIDList()
         assert len(tls_list) == 6, f"Expected 6 TLS in TraCI, got {len(tls_list)}: {tls_list}"
 
+        for vt_id, expected_pax in EXPECTED_PASSENGERS.items():
+            pax_val = float(traci.vehicletype.getParameter(vt_id, "passengers"))
+            assert abs(pax_val - expected_pax) < 1e-6, (
+                f"Expected {vt_id} passengers={expected_pax}, got {pax_val}"
+            )
+        bl_val = traci.vehicletype.getParameter("ambulance", "has.bluelight.device")
+        assert bl_val == "false", f"Expected ambulance has.bluelight.device='false', got {bl_val!r}"
+
         seen_types: set[str] = set()
         side_by_side_events = 0
         side_by_side_example = None
         teleports = 0
         total_departed = 0
         total_arrived = 0
+        max_backlog = 0
 
         for step in range(600):
             traci.simulationStep()
             teleports += traci.simulation.getStartingTeleportNumber()
             total_departed += traci.simulation.getDepartedNumber()
             total_arrived += traci.simulation.getArrivedNumber()
+            cur_backlog = len(traci.simulation.getPendingVehicles())
+            if cur_backlog > max_backlog:
+                max_backlog = cur_backlog
 
             # Inspect newly departed vehicles for vType coverage
             for vid in traci.simulation.getDepartedIDList():
@@ -128,9 +176,7 @@ def run_scenario_600s(scenario: str, net_path: Path, route_path: Path) -> dict:
                                     f"t={step} lane={lane_id} {v1}(lat={l1:.2f}) & {v2}(lat={l2:.2f})"
                                 )
 
-        loaded = traci.simulation.getLoadedNumber()
-        departed_total = total_departed
-        backlog = max(0, loaded - departed_total)
+        backlog = len(traci.simulation.getPendingVehicles())
         active_end = traci.vehicle.getIDCount()
 
         assert seen_types == EXPECTED_VTYPES, (
@@ -143,11 +189,11 @@ def run_scenario_600s(scenario: str, net_path: Path, route_path: Path) -> dict:
         return {
             "scenario": scenario,
             "backend": backend,
-            "loaded": loaded,
-            "departed": departed_total,
+            "departed": total_departed,
             "arrived": total_arrived,
             "active_end": active_end,
             "backlog": backlog,
+            "max_backlog": max_backlog,
             "teleports": teleports,
             "side_by_side_events": side_by_side_events,
             "side_by_side_example": side_by_side_example,
@@ -165,6 +211,7 @@ def main() -> None:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
 
     verify_network_structure(net_path)
+    verify_demand_manifest(manifest)
 
     train_seed = str(manifest["train_seeds"][0])
     results = []
@@ -176,7 +223,8 @@ def main() -> None:
         print(
             f"[SIM OK] {res['scenario']:18s} | backend={res['backend']} | "
             f"departed={res['departed']:3d} | arrived={res['arrived']:3d} | "
-            f"backlog={res['backlog']:3d} | teleports={res['teleports']:2d} | "
+            f"backlog={res['backlog']:2d} (max={res['max_backlog']:2d}) | "
+            f"teleports={res['teleports']:2d} | "
             f"side_by_side={res['side_by_side_events']:5d} | "
             f"example=({res['side_by_side_example']})"
         )
