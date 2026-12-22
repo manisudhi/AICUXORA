@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='%2338bdf8'/></svg>"
+    />
+    <title>AICUXORA — Live 3D Traffic Signal Control (PS-03)</title>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="scene-canvas"></canvas>
+
+      <header class="top-bar glass">
+        <div class="brand">
+          <span class="brand-dot"></span>
+          <span class="brand-title">AICUXORA</span>
+          <span class="brand-sub">PS-03 · 2×3 Left-Hand Grid</span>
+        </div>
+
+        <div class="top-metrics">
+          <span id="conn-badge" class="badge badge-warn">Connecting</span>
+          <span class="pill">t = <strong id="sim-time">0.0</strong> s</span>
+          <span class="pill"><strong id="fps-val">0</strong> FPS</span>
+        </div>
+
+        <div class="top-controls">
+          <div class="btn-group" role="group" aria-label="Quality">
+            <button class="q-btn" data-quality="low">Low</button>
+            <button class="q-btn active" data-quality="medium">Med</button>
+            <button class="q-btn" data-quality="high">High</button>
+          </div>
+          <button id="btn-pause" class="btn btn-primary">Pause</button>
+          <label class="speed-wrap">
+            <span>Speed</span>
+            <input id="speed-slider" type="range" min="0.5" max="10" step="0.5" value="1" />
+            <strong id="speed-val">1.0x</strong>
+          </label>
+          <button id="btn-overview" class="btn">Overview</button>
+          <button id="btn-follow-amb" class="btn">Follow Amb</button>
+        </div>
+      </header>
+
+      <aside class="left-panel glass">
+        <section class="panel-section">
+          <h3>Controller</h3>
+          <div id="controller-buttons" class="ctrl-grid">
+            <button class="c-btn active" data-ctrl="fixed">Fixed-Time</button>
+            <button class="c-btn" data-ctrl="actuated">Actuated</button>
+            <button class="c-btn" data-ctrl="maxpressure">Max-Pressure</button>
+            <button class="c-btn" data-ctrl="mappo" disabled title="Requires checkpoints/mappo_best.pt (Phase 4/5)">MAPPO</button>
+            <button class="c-btn" data-ctrl="mappo_preempt" disabled title="Requires checkpoints/mappo_best.pt (Phase 4/5)">MAPPO+Preempt</button>
+          </div>
+        </section>
+
+        <section class="panel-section">
+          <h3>Scenario &amp; Demand</h3>
+          <div class="form-row">
+            <select id="scenario-select">
+              <option value="cars_light">cars_light</option>
+              <option value="mixed" selected>mixed</option>
+              <option value="rush_asymmetric">rush_asymmetric</option>
+              <option value="spillback_stress">spillback_stress</option>
+              <option value="ambulance_frequent">ambulance_frequent</option>
+            </select>
+            <input id="seed-input" type="number" min="0" max="999" value="0" title="Seed" />
+            <button id="btn-reset" class="btn btn-accent">Reset</button>
+          </div>
+          <button id="btn-spawn-amb" class="btn btn-danger full-width">Spawn Ambulance</button>
+        </section>
+
+        <section class="panel-section">
+          <h3>Junction Phases (J1–J6)</h3>
+          <div id="signals-grid" class="signals-grid"></div>
+        </section>
+      </aside>
+
+      <section class="kpi-dock glass">
+        <div class="kpi-card">
+          <span class="kpi-label">Avg Pax Wait</span>
+          <span class="kpi-value"><strong id="kpi-pax-wait">0.0</strong> <small>s/pax</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Amb Delay</span>
+          <span class="kpi-value"><strong id="kpi-amb-delay">0.0</strong> <small>s/amb</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Corridor Time</span>
+          <span class="kpi-value"><strong id="kpi-corridor">0.0</strong> <small>s</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Queue (Avg/Max)</span>
+          <span class="kpi-value"><strong id="kpi-queue">0</strong> <small>veh (<span id="kpi-queue-stats">0.0/0</span>)</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Throughput</span>
+          <span class="kpi-value"><strong id="kpi-throughput">0</strong> <small>veh</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Backlog</span>
+          <span class="kpi-value"><strong id="kpi-backlog">0</strong> <small>veh</small></span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Teleports</span>
+          <span class="kpi-value"><strong id="kpi-teleports">0</strong> <small>veh</small></span>
+        </div>
+      </section>
+
+      <div id="toast" class="toast hidden"></div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

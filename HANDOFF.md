@@ -1,13 +1,58 @@
 # HANDOFF — AICUXORA (PS-03)
 
 ## Latest Completed Turn
-- **Turn**: T2 (Person 2 — MARL and RL)
-- **Commit Message (pending push)**: `[Phase 2 - Person 2] MARL environment and baselines`
-- **Next Turn**: **T3 (Person 3 — Backend and 3D)**
+- **Turn**: T3 (Person 3 — Backend and 3D)
+- **Commit**: `[Phase 3 - Person 3] WebSocket backend and 3D viewer`
+- **Next Turn**: **T4 (Person 2 — MARL and RL)**
 
 ---
 
-## What Changed in Turn T2
+## What Changed in Turn T3
+1. Pinned backend dependencies in `requirements.txt`: `fastapi==0.168.4`, `uvicorn[standard]==0.58.0`, `websockets==17.4`, `pydantic==2.14.4`, `httpx==0.29.0`.
+2. Built FastAPI backend (`backend/`):
+   - `backend/protocol.py` — command parser & validator (`set_controller`, `spawn_ambulance`, `reset`, `set_speed` `[0.5..10.0]`, `pause`), error/reset message builders, checkpoint presence check (`checkpoints/mappo_best.pt`).
+   - `backend/network.py` — extracts lane polylines, widths, junction polygons, bounds, and per-link TLS stop-line coordinates directly from `sumo_net/grid_2x3.net.xml` + `sumo_net/tls_phases.json` via `sumolib`.
+   - `backend/sim_process.py` — runs `TrafficEnv(..., horizon=None)` in an isolated `multiprocessing.get_context("spawn")` process with real-time tick-callback pacing (`1.0 / speed`), non-blocking pause loop (exits immediately on unpause/reset/shutdown), live controller switching between `env.step()` calls (`env.set_sumo_actuated(False)` when leaving actuated), and a cross-platform parent-liveness watchdog so no orphan SUMO process survives even if the parent is terminated on Windows.
+   - `backend/server.py` — FastAPI app with `lifespan`, `GET /health`, `GET /network`, `GET /status`, and `WS /ws` supporting multiple concurrent clients, browser refresh, slow-client tick coalescing, and bad-JSON error recovery.
+3. Built Vite + TypeScript + Three.js 3D viewer (`frontend/`):
+   - `frontend/src/scene/city.ts` — builds asphalt lanes, junction polygons, left-hand yellow medians, dashed lane dividers, stop lines, zebra crosswalks, cantilever signal poles, per-link signal heads (with double-sided circular & right-turn arrow lamps mapped to `signals[J].state[link.index]`), and seeded footpaths/buildings/trees strictly off road polygons.
+   - `frontend/src/scene/vehicles.ts` — procedural vertex-colored `InstancedMesh` pools for `two_wheeler`, `auto_rickshaw`, `car`, `bus`, and `ambulance`, using SUMO `(x, y) -> (x, 0, -y)` and front-bumper-to-center transform (`x3 = x - sin(rad)*len/2`, `z3 = -y + cos(rad)*len/2`, `rotation.y = PI - rad`), buffered two-frame non-extrapolating shortest-angle interpolation, and reset clearing.
+   - `frontend/src/net/wsClient.ts` & `frontend/src/main.ts` — `SRGBColorSpace` + `NeutralToneMapping`, balanced hemisphere + directional sun light, `Low`/`Medium`/`High` quality presets, `1366x768`-ready glassmorphic HUD (controller selector with MAPPO entries disabled until checkpoint exists, scenario/seed/Reset, Spawn Ambulance, Pause/Resume, Speed `0.5x–10x`, KPI cards with units, J1–J6 active phase badges, Overview & Follow Ambulance camera, auto-reconnect).
+4. Added `docs/ASSETS.md`, `scripts/smoke_phase3.py`, and visual verification screenshots under `docs/screenshots/`.
+
+### Protocol Additions (on top of Fixed Contract #5)
+- Client -> Server:
+  - `{"cmd": "set_speed", "value": 1.0}` (`0.5` to `10.0`)
+  - `{"cmd": "pause", "value": true}`
+- Server -> Client:
+  - `"corridor_time"`, `"avg_queue"`, `"max_queue"` included in `"tick"` `kpis` (matching `env.get_metrics()`)
+  - `{"type": "error", "message": "..."}`
+  - `{"type": "reset_done", "scenario": "...", "seed": 0}`
+  - `{"type": "status", "controller": "...", "scenario": "...", "seed": 0, "speed": 1.0, "paused": false, "sim_time": 0.0}`
+
+### Visual & FPS Verification (`1366x768`, `mixed` seed `0`)
+- Verified visually in Chromium (`docs/screenshots/overview_medium.png`, `overview_high.png`, `junction_closeup.png`) with 0 console errors:
+  - Left-hand traffic confirmed (northbound on west half, southbound on east half).
+  - Vehicles sit cleanly inside asphalt, face their direction of travel, and stop behind stop lines.
+  - Per-link lamps and right-turn arrow indicators match SUMO `signals[J].state`.
+- Measured FPS (vsync-capped at `60 FPS` in steady state across presets): `Low`: `60 FPS` (shadows/scenery off, DPR 1), `Medium`: `60 FPS` (1024 shadows, buildings, DPR <= 1.5), `High`: `60 FPS` (2048 shadows, buildings+trees+footpaths, DPR <= 2).
+
+### Exact Commands to Run Backend & Frontend (Phase 3)
+```bash
+# Terminal 1 (Backend on port 8000):
+uvicorn backend.server:app --host 127.0.0.1 --port 8000
+
+# Terminal 2 (Frontend dev server on port 5173):
+cd frontend && npm install && npm run dev
+
+# Verification:
+python scripts/smoke_phase3.py
+cd frontend && npm run build
+```
+
+---
+
+## Previous Turn: T2 (Person 2 — MARL and RL)
 1. Added `numpy==2.5.5` to `requirements.txt`.
 2. Created `env/` package:
    - `env/__init__.py` — exports `TrafficEnv`, `OBS_DIM`, `STATE_DIM`, `JUNCTIONS`.
@@ -168,8 +213,9 @@ Tuned on **training demand only** (`mixed`, `rush_asymmetric`, seed `0`, `600 s`
 
 ---
 
-## Known Problems / Notes for Person 3 (Turn T3)
-- **Actuated TLS live switching**: When activating `ActuatedController`, check `getattr(controller, "uses_sumo_actuated", False)` and call `env.set_sumo_actuated(True)`. When switching away from actuated to any other controller, call `env.set_sumo_actuated(False)`. The tick callback continues firing every 1 s in both modes.
-- **`libsumo` constructor note (fixed in `env/traffic_env.py`)**: `libsumo.trafficlight.Phase` requires positional args `(duration, state, minDur, maxDur)` and `libsumo.constants.TRAFFICLIGHT_TYPE_ACTUATED`. Setting `duration = MIN_GREEN` (`10.0`) ensures empty approaches gap out at `minDur` instead of idling at a fixed default green.
-- **No known failures**: `smoke_phase1.py` and `smoke_phase2.py` both passed cleanly with 0 conflicts, 0 teleports, and 0 backlog.
+## Known Problems / Notes for Person 4 / Turn T4 (and Phase 3 Status)
+- **Checkpoints not yet present**: `mappo` and `mappo_preempt` remain disabled in the UI and return an informative `error` over WebSocket until `checkpoints/mappo_best.pt` is produced in Turn T4 and `marl/infer.py` is wired in Turn T5.
+- **Actuated TLS live switching**: Handled automatically in `backend/sim_process.py` via `env.set_sumo_actuated(True/False)` between `env.step()` calls.
+- **`libsumo` constructor note (fixed in `env/traffic_env.py`)**: `libsumo.trafficlight.Phase` requires positional args `(duration, state, minDur, maxDur)` and `libsumo.constants.TRAFFICLIGHT_TYPE_ACTUATED`.
+- **No known failures**: `smoke_phase1.py`, `smoke_phase2.py`, `smoke_phase3.py`, and `frontend` `npm run build` all passed cleanly.
 - **`Warning: Could not set locale to 'C'.`**: Harmless macOS locale warning emitted by libsumo; does not affect simulation results.
