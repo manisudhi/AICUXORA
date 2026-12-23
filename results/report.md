@@ -2,7 +2,7 @@
 
 ## 1. Evaluation Protocol & Modeling Assumptions
 - **Demand split**: Unseen test demand (`split="test"`), scenarios `['cars_light', 'mixed', 'rush_asymmetric', 'spillback_stress', 'ambulance_frequent']`, seeds `[100, 101, 102, 103, 104]`, horizon `1800 s`.
-- **Total evaluated runs**: `175` (`7` controllers × `5` scenarios × `5` seeds). **Zero seeds were dropped**, and deadlocked runs (`backlog > 50`, `teleports > 0`, or zero throughput with queued vehicles) are flagged directly (`deadlocked_runs = 3`).
+- **Total evaluated runs**: `175` (`7` controllers × `5` scenarios × `5` seeds). **Zero seeds were dropped**, and deadlocked runs (`backlog > 50`, `teleports > 0`, or zero throughput with queued vehicles) are flagged directly (`deadlocked_runs = 0`).
 - **Physics & constraints**: `--time-to-teleport -1` (no teleporting), `--lateral-resolution 0.8` (`SL2015` sublane physics), `bluelight` device **OFF** everywhere (`has.bluelight.device=false`), identical `.rou.xml` demand verified by SHA-256 across all controllers, and no retraining or tuning on test demand.
 - **Unfinished & uninserted accounting**: Per `env/metrics.py`, `avg_passenger_wait`, `ambulance_delay`, and `corridor_time` include finished, active (unfinished), and pending uninserted (`backlog`) vehicles so gridlock cannot artificially improve delay.
 - **Modeling assumptions (`env/config.py`)**: PCU values `{'two_wheeler': 0.5, 'auto_rickshaw': 1.2, 'car': 1.0, 'bus': 3.0, 'ambulance': 1.0}` and passenger weights `{'two_wheeler': 1.2, 'auto_rickshaw': 2.5, 'car': 2.0, 'bus': 40.0, 'ambulance': 1.0}` are modeling assumptions, not empirical field measurements.
@@ -11,13 +11,13 @@
 
 | Controller | PaxWait (s/pax) | AmbDelay (s/amb) | CorridorTime (s) | AvgQueue (veh) | MaxQueue (veh) | Throughput (veh) | Backlog (veh) | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Fixed-Time** | 94.20 ± 10.74 | 76.30 ± 12.11 | 153.24 ± 14.09 | 34.51 ± 14.19 | 66.1 ± 23.8 | 907.9 ± 306.2 | 0.04 ± 0.20 | 0.00 ± 0.00 |
-| **Actuated** | 77.93 ± 4.94 | 65.20 ± 6.66 | 142.72 ± 8.46 | 25.54 ± 9.24 | 55.7 ± 15.8 | 918.8 ± 313.5 | 0.04 ± 0.20 | 0.00 ± 0.00 |
-| **Max-Pressure** | 91.77 ± 56.24 | 59.94 ± 33.87 | 136.69 ± 31.82 | 46.33 ± 46.27 | 109.0 ± 125.5 | 860.0 ± 248.0 | 1.16 ± 3.86 | 0.04 ± 0.20 |
-| **IPPO** | 55.35 ± 5.46 | 22.57 ± 6.16 | 100.74 ± 6.65 | 22.40 ± 8.80 | 45.6 ± 16.1 | 922.5 ± 315.8 | 0.04 ± 0.20 | 0.04 ± 0.20 |
-| **IPPO-coop** | 56.28 ± 4.60 | 25.27 ± 5.38 | 103.43 ± 7.02 | 23.48 ± 9.05 | 45.2 ± 14.0 | 921.5 ± 315.9 | 0.04 ± 0.20 | 0.00 ± 0.00 |
-| **MAPPO** | 62.04 ± 5.19 | 23.24 ± 5.98 | 101.49 ± 7.09 | 26.28 ± 9.45 | 51.6 ± 18.1 | 918.8 ± 315.7 | 0.04 ± 0.20 | 0.04 ± 0.20 |
-| **MAPPO+Preempt** | 61.88 ± 6.28 | 11.19 ± 3.00 | 89.65 ± 4.74 | 26.26 ± 10.29 | 51.8 ± 19.2 | 917.4 ± 313.4 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **Fixed-Time** | 93.44 ± 8.92 | 75.91 ± 12.43 | 152.86 ± 14.43 | 34.39 ± 13.73 | 65.4 ± 21.7 | 908.4 ± 306.9 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **Actuated** | 77.09 ± 4.31 | 65.50 ± 6.25 | 142.92 ± 8.74 | 25.55 ± 8.98 | 54.8 ± 15.2 | 918.5 ± 315.1 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **Max-Pressure** | 93.77 ± 61.58 | 63.75 ± 50.40 | 140.31 ± 48.34 | 48.12 ± 52.19 | 109.3 ± 131.3 | 860.1 ± 248.8 | 1.08 ± 3.53 | 0.00 ± 0.00 |
+| **IPPO** | 55.77 ± 5.46 | 23.22 ± 5.59 | 101.30 ± 5.97 | 22.57 ± 9.07 | 46.0 ± 15.5 | 922.6 ± 315.4 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **IPPO-coop** | 55.28 ± 5.04 | 23.92 ± 5.56 | 102.10 ± 7.30 | 23.15 ± 8.94 | 45.2 ± 14.9 | 922.1 ± 315.4 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **MAPPO** | 61.35 ± 4.56 | 23.65 ± 4.86 | 101.77 ± 6.75 | 26.09 ± 9.46 | 50.6 ± 15.9 | 918.5 ± 315.3 | 0.04 ± 0.20 | 0.00 ± 0.00 |
+| **MAPPO+Preempt** | 60.94 ± 5.38 | 10.93 ± 3.09 | 89.43 ± 4.85 | 25.84 ± 9.74 | 50.0 ± 16.1 | 917.2 ± 313.6 | 0.04 ± 0.20 | 0.00 ± 0.00 |
 
 ## 3. Per-Scenario Breakdown (Mean ± Std across Test Seeds)
 
@@ -25,61 +25,61 @@
 
 | Controller | PaxWait (s) | AmbDelay (s) | CorridorTime (s) | AvgQueue | MaxQueue | Throughput | Backlog | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed-Time | 85.90 ± 3.74 | 71.91 ± 16.57 | 151.43 ± 19.28 | 14.73 ± 0.36 | 32.6 ± 2.3 | 418.8 ± 6.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Actuated | 70.75 ± 2.24 | 64.38 ± 4.80 | 144.78 ± 6.94 | 11.59 ± 0.53 | 30.4 ± 2.9 | 421.6 ± 7.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Max-Pressure | 49.63 ± 4.07 | 37.88 ± 6.61 | 118.29 ± 6.41 | 9.27 ± 0.50 | 22.0 ± 2.2 | 422.8 ± 7.6 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO | 47.38 ± 1.52 | 17.25 ± 3.82 | 98.75 ± 6.28 | 8.69 ± 0.20 | 21.0 ± 1.3 | 423.0 ± 7.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO-coop | 49.86 ± 2.27 | 22.44 ± 5.25 | 104.04 ± 7.17 | 9.43 ± 0.07 | 22.8 ± 2.5 | 422.2 ± 7.5 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO | 56.53 ± 3.18 | 19.37 ± 2.98 | 100.95 ± 3.86 | 11.27 ± 0.56 | 26.0 ± 3.3 | 420.2 ± 9.4 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO+Preempt | 54.45 ± 3.01 | 9.80 ± 1.71 | 91.48 ± 3.25 | 10.87 ± 0.43 | 25.8 ± 3.0 | 421.6 ± 6.2 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Fixed-Time | 85.50 ± 3.44 | 71.89 ± 16.64 | 151.42 ± 19.34 | 14.76 ± 0.37 | 33.2 ± 2.0 | 418.8 ± 6.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Actuated | 70.45 ± 2.48 | 64.19 ± 4.39 | 144.75 ± 6.45 | 11.69 ± 0.29 | 30.0 ± 2.2 | 419.6 ± 5.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Max-Pressure | 49.76 ± 2.99 | 37.28 ± 5.83 | 117.81 ± 7.28 | 9.24 ± 0.46 | 20.0 ± 1.3 | 422.4 ± 7.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO | 48.48 ± 1.23 | 16.08 ± 2.86 | 97.40 ± 5.67 | 8.61 ± 0.37 | 22.8 ± 2.8 | 423.8 ± 7.2 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO-coop | 49.34 ± 1.75 | 22.45 ± 4.61 | 103.84 ± 6.99 | 9.52 ± 0.43 | 23.4 ± 3.0 | 421.4 ± 7.0 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO | 56.28 ± 3.22 | 22.23 ± 1.46 | 103.51 ± 3.89 | 11.31 ± 0.37 | 26.8 ± 2.6 | 420.4 ± 7.4 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO+Preempt | 54.52 ± 3.34 | 8.71 ± 1.78 | 90.46 ± 4.50 | 10.82 ± 0.82 | 25.4 ± 5.6 | 420.2 ± 6.7 | 0.00 ± 0.00 | 0.00 ± 0.00 |
 
 ### Scenario: `mixed`
 
 | Controller | PaxWait (s) | AmbDelay (s) | CorridorTime (s) | AvgQueue | MaxQueue | Throughput | Backlog | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed-Time | 92.67 ± 5.21 | 78.28 ± 16.45 | 156.94 ± 19.02 | 29.12 ± 0.99 | 59.6 ± 5.5 | 814.0 ± 27.7 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Actuated | 78.71 ± 3.28 | 67.61 ± 10.11 | 146.48 ± 12.49 | 21.80 ± 0.64 | 54.6 ± 6.2 | 821.4 ± 25.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Max-Pressure | 64.84 ± 3.81 | 46.36 ± 7.13 | 125.82 ± 8.10 | 24.03 ± 1.43 | 46.0 ± 3.3 | 817.6 ± 25.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO | 53.71 ± 3.76 | 19.41 ± 2.86 | 98.82 ± 5.25 | 19.37 ± 1.32 | 42.2 ± 4.0 | 821.8 ± 29.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO-coop | 54.27 ± 2.30 | 25.62 ± 2.87 | 104.96 ± 4.97 | 20.05 ± 0.60 | 42.0 ± 3.6 | 821.0 ± 24.2 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO | 58.65 ± 1.50 | 22.70 ± 8.96 | 102.17 ± 10.70 | 22.82 ± 0.64 | 45.0 ± 6.0 | 817.4 ± 27.0 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO+Preempt | 57.54 ± 1.96 | 9.77 ± 3.84 | 89.08 ± 6.46 | 22.61 ± 0.59 | 47.2 ± 7.1 | 815.4 ± 25.0 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Fixed-Time | 92.19 ± 4.63 | 78.22 ± 16.34 | 156.90 ± 18.88 | 29.22 ± 0.96 | 59.4 ± 6.4 | 814.6 ± 27.2 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Actuated | 77.29 ± 1.48 | 69.32 ± 8.17 | 148.09 ± 11.17 | 22.17 ± 0.56 | 53.0 ± 4.2 | 821.0 ± 27.6 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Max-Pressure | 64.62 ± 4.28 | 42.32 ± 4.32 | 121.59 ± 3.58 | 23.95 ± 0.97 | 45.4 ± 3.8 | 817.2 ± 24.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO | 52.34 ± 1.37 | 20.33 ± 2.94 | 99.61 ± 4.82 | 18.92 ± 0.69 | 39.6 ± 3.8 | 822.2 ± 25.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO-coop | 51.44 ± 1.11 | 20.39 ± 7.82 | 99.81 ± 10.30 | 19.35 ± 0.58 | 38.4 ± 3.4 | 823.8 ± 28.7 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO | 57.47 ± 1.36 | 22.67 ± 4.91 | 101.97 ± 7.20 | 22.56 ± 0.99 | 45.2 ± 2.1 | 818.2 ± 24.5 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO+Preempt | 56.54 ± 1.64 | 9.81 ± 2.33 | 89.24 ± 5.09 | 22.37 ± 0.81 | 44.2 ± 1.5 | 818.8 ± 27.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
 
 ### Scenario: `rush_asymmetric`
 
 | Controller | PaxWait (s) | AmbDelay (s) | CorridorTime (s) | AvgQueue | MaxQueue | Throughput | Backlog | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed-Time | 92.91 ± 3.93 | 75.37 ± 8.05 | 149.93 ± 10.12 | 39.83 ± 1.37 | 75.8 ± 1.7 | 1078.6 ± 18.1 | 0.20 ± 0.40 | 0.00 ± 0.00 |
-| Actuated | 78.56 ± 1.27 | 59.55 ± 4.35 | 134.86 ± 6.78 | 30.13 ± 1.07 | 61.2 ± 5.5 | 1089.2 ± 14.3 | 0.20 ± 0.40 | 0.00 ± 0.00 |
-| Max-Pressure | 93.68 ± 45.27 | 55.31 ± 19.66 | 130.13 ± 19.51 | 48.53 ± 26.29 | 95.0 ± 62.5 | 1052.0 ± 68.4 | 2.00 ± 3.52 | 0.00 ± 0.00 |
-| IPPO | 56.24 ± 1.95 | 21.73 ± 2.07 | 97.11 ± 3.74 | 26.94 ± 0.33 | 55.0 ± 6.3 | 1094.2 ± 13.5 | 0.20 ± 0.40 | 0.00 ± 0.00 |
-| IPPO-coop | 57.16 ± 0.73 | 22.15 ± 4.77 | 97.57 ± 7.07 | 27.46 ± 0.69 | 50.6 ± 2.2 | 1091.8 ± 15.1 | 0.20 ± 0.40 | 0.00 ± 0.00 |
-| MAPPO | 63.50 ± 2.17 | 23.58 ± 6.10 | 99.22 ± 8.08 | 31.51 ± 0.95 | 62.0 ± 7.0 | 1089.0 ± 14.9 | 0.20 ± 0.40 | 0.00 ± 0.00 |
-| MAPPO+Preempt | 62.87 ± 0.70 | 11.19 ± 2.25 | 87.20 ± 4.34 | 31.12 ± 0.71 | 57.2 ± 3.7 | 1090.0 ± 18.0 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| Fixed-Time | 93.54 ± 4.67 | 76.11 ± 10.35 | 150.65 ± 12.58 | 40.16 ± 1.64 | 76.0 ± 2.3 | 1077.6 ± 17.0 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| Actuated | 78.52 ± 1.08 | 60.39 ± 2.81 | 135.06 ± 5.07 | 30.25 ± 0.60 | 60.4 ± 2.2 | 1085.4 ± 13.6 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| Max-Pressure | 94.29 ± 43.20 | 50.24 ± 11.64 | 124.45 ± 12.98 | 47.38 ± 23.95 | 93.0 ± 61.0 | 1054.0 ± 66.8 | 3.00 ± 5.51 | 0.00 ± 0.00 |
+| IPPO | 57.39 ± 1.32 | 24.14 ± 1.12 | 99.30 ± 3.47 | 27.22 ± 0.90 | 55.6 ± 5.9 | 1093.8 ± 14.5 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| IPPO-coop | 56.65 ± 1.63 | 22.18 ± 3.87 | 97.57 ± 6.18 | 28.08 ± 0.74 | 54.8 ± 5.4 | 1093.6 ± 12.9 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| MAPPO | 62.50 ± 1.45 | 20.14 ± 5.23 | 95.45 ± 7.50 | 30.78 ± 1.02 | 58.8 ± 3.5 | 1088.4 ± 17.8 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| MAPPO+Preempt | 62.22 ± 1.47 | 10.70 ± 2.98 | 86.71 ± 5.34 | 31.19 ± 0.57 | 59.6 ± 6.4 | 1084.6 ± 17.7 | 0.20 ± 0.40 | 0.00 ± 0.00 |
 
 ### Scenario: `spillback_stress`
 
 | Controller | PaxWait (s) | AmbDelay (s) | CorridorTime (s) | AvgQueue | MaxQueue | Throughput | Backlog | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed-Time | 108.82 ± 14.35 | 81.23 ± 8.13 | 157.76 ± 9.21 | 56.65 ± 7.61 | 101.8 ± 15.1 | 1341.4 ± 31.6 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Actuated | 83.10 ± 2.42 | 67.34 ± 5.21 | 144.49 ± 4.67 | 39.32 ± 1.78 | 77.2 ± 4.7 | 1367.6 ± 40.6 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Max-Pressure | 182.95 ± 48.22 | 115.20 ± 35.75 | 188.02 ± 34.51 | 124.32 ± 40.24 | 335.0 ± 90.3 | 1111.4 ± 82.0 | 3.80 ± 7.11 | 0.20 ± 0.40 |
-| IPPO | 62.54 ± 2.28 | 30.25 ± 6.77 | 107.90 ± 7.15 | 35.23 ± 1.51 | 67.4 ± 6.8 | 1375.2 ± 41.8 | 0.00 ± 0.00 | 0.20 ± 0.40 |
-| IPPO-coop | 62.35 ± 2.36 | 28.91 ± 4.88 | 106.72 ± 6.52 | 36.82 ± 2.09 | 64.4 ± 6.5 | 1375.6 ± 39.0 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO | 68.59 ± 4.50 | 25.03 ± 4.08 | 102.99 ± 5.83 | 39.39 ± 2.54 | 76.2 ± 10.5 | 1372.0 ± 44.8 | 0.00 ± 0.00 | 0.20 ± 0.40 |
-| MAPPO+Preempt | 71.06 ± 3.96 | 13.72 ± 3.26 | 91.71 ± 4.58 | 41.89 ± 2.77 | 81.6 ± 11.4 | 1365.2 ± 41.7 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Fixed-Time | 104.86 ± 11.18 | 79.22 ± 8.98 | 155.81 ± 9.78 | 55.53 ± 6.36 | 97.4 ± 8.1 | 1344.2 ± 34.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Actuated | 82.21 ± 1.81 | 66.74 ± 7.02 | 144.01 ± 8.92 | 38.73 ± 1.38 | 75.8 ± 5.6 | 1372.4 ± 41.4 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Max-Pressure | 191.48 ± 63.97 | 146.96 ± 61.34 | 219.58 ± 59.63 | 133.86 ± 55.79 | 338.6 ± 118.3 | 1109.0 ± 95.2 | 2.40 ± 4.80 | 0.00 ± 0.00 |
+| IPPO | 62.93 ± 2.04 | 29.51 ± 5.36 | 107.41 ± 6.87 | 35.88 ± 1.43 | 67.4 ± 1.2 | 1375.0 ± 42.5 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO-coop | 62.57 ± 1.82 | 27.79 ± 3.28 | 105.46 ± 5.03 | 36.17 ± 1.81 | 65.2 ± 5.9 | 1372.8 ± 41.1 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO | 67.67 ± 1.28 | 25.36 ± 4.28 | 103.20 ± 5.97 | 39.84 ± 1.49 | 73.8 ± 6.3 | 1371.8 ± 43.1 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO+Preempt | 68.03 ± 1.09 | 13.58 ± 3.93 | 91.56 ± 5.03 | 39.99 ± 2.02 | 71.8 ± 2.1 | 1367.2 ± 40.2 | 0.00 ± 0.00 | 0.00 ± 0.00 |
 
 ### Scenario: `ambulance_frequent`
 
 | Controller | PaxWait (s) | AmbDelay (s) | CorridorTime (s) | AvgQueue | MaxQueue | Throughput | Backlog | Teleports |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| Fixed-Time | 90.71 ± 3.94 | 74.72 ± 2.55 | 150.16 ± 3.82 | 32.19 ± 1.24 | 60.6 ± 2.4 | 886.6 ± 32.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Actuated | 78.51 ± 4.39 | 67.14 ± 2.00 | 142.99 ± 1.60 | 24.84 ± 1.20 | 55.0 ± 3.6 | 894.0 ± 30.1 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| Max-Pressure | 67.74 ± 4.01 | 44.94 ± 2.22 | 121.19 ± 3.29 | 25.53 ± 1.72 | 46.8 ± 4.1 | 896.2 ± 31.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO | 56.88 ± 1.72 | 24.20 ± 4.03 | 101.10 ± 4.11 | 21.76 ± 0.79 | 42.6 ± 1.4 | 898.2 ± 35.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| IPPO-coop | 57.76 ± 2.00 | 27.22 ± 5.26 | 103.88 ± 5.43 | 23.65 ± 1.20 | 46.0 ± 2.0 | 896.8 ± 34.7 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO | 62.96 ± 3.11 | 25.51 ± 3.45 | 102.12 ± 3.71 | 26.40 ± 1.34 | 48.6 ± 2.2 | 895.2 ± 36.6 | 0.00 ± 0.00 | 0.00 ± 0.00 |
-| MAPPO+Preempt | 63.47 ± 2.44 | 11.44 ± 1.19 | 88.76 ± 2.35 | 24.80 ± 0.78 | 47.0 ± 2.4 | 894.6 ± 35.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Fixed-Time | 91.13 ± 4.18 | 74.12 ± 2.32 | 149.50 ± 3.63 | 32.30 ± 1.36 | 60.8 ± 3.7 | 886.8 ± 33.1 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Actuated | 77.01 ± 2.75 | 66.88 ± 2.47 | 142.72 ± 4.19 | 24.91 ± 0.77 | 54.6 ± 3.1 | 894.2 ± 31.4 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| Max-Pressure | 68.73 ± 3.65 | 41.95 ± 2.64 | 118.13 ± 3.39 | 26.18 ± 1.23 | 49.4 ± 3.7 | 898.0 ± 29.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO | 57.70 ± 4.17 | 26.03 ± 1.37 | 102.79 ± 1.43 | 22.24 ± 0.94 | 44.8 ± 2.7 | 898.2 ± 35.3 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| IPPO-coop | 56.42 ± 3.20 | 26.80 ± 2.29 | 103.81 ± 2.18 | 22.64 ± 1.02 | 44.0 ± 3.2 | 898.8 ± 36.1 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO | 62.84 ± 1.95 | 27.87 ± 3.21 | 104.72 ± 3.90 | 25.94 ± 1.15 | 48.6 ± 1.9 | 893.8 ± 33.8 | 0.00 ± 0.00 | 0.00 ± 0.00 |
+| MAPPO+Preempt | 63.37 ± 3.06 | 11.87 ± 0.76 | 89.15 ± 2.10 | 24.82 ± 1.29 | 49.0 ± 2.8 | 895.0 ± 34.9 | 0.00 ± 0.00 | 0.00 ± 0.00 |
 
 ## 4. Plots & Learning Curves
 
@@ -97,9 +97,9 @@
 
 ## 5. Honest Limits & Where MARL Loses
 
-- **Overall best passenger wait**: `IPPO` (55.35 s/pax); **overall best ambulance delay**: `MAPPO+Preempt` (11.19 s/amb).
-- **MAPPO vs IPPO**: MAPPO (62.04 s pax wait, 23.24 s amb delay) loses to IPPO (55.35 s pax wait, 22.57 s amb delay) at the 26,880-step training budget, consistent with Turn T4's finding that IPPO's compact local critic learns faster per sample and unmixed local rewards give sharper ambulance credit assignment.
-- **Preemption trade-off (`MAPPO+Preempt` vs `MAPPO`)**: Ambulance delay changes from 23.24 s to 11.19 s while overall passenger wait changes from 62.04 s to 61.88 s because holding/forcing an ambulance corridor delays cross-street passengers (while still respecting `min_green=10 s` + `3 s` yellow + `2 s` all-red).
-- **Per-scenario passenger-wait losses vs baselines**: `ippo_coop` (49.86s) > `maxpressure` (49.63s) on `cars_light`; `mappo` (56.53s) > `maxpressure` (49.63s) on `cars_light`; `mappo_preempt` (54.45s) > `maxpressure` (49.63s) on `cars_light`.
-- **Deadlocked runs flagged (3)**: `[{'controller': 'maxpressure', 'scenario': 'spillback_stress', 'seed': 104, 'backlog': 1, 'teleports': 1, 'throughput': 1039}, {'controller': 'ippo', 'scenario': 'spillback_stress', 'seed': 102, 'backlog': 0, 'teleports': 1, 'throughput': 1386}, {'controller': 'mappo', 'scenario': 'spillback_stress', 'seed': 101, 'backlog': 0, 'teleports': 1, 'throughput': 1291}]` (totals across all runs: `backlog=35`, `teleports=3`).
+- **Overall best passenger wait**: `IPPO-coop` (55.28 s/pax); **overall best ambulance delay**: `MAPPO+Preempt` (10.93 s/amb).
+- **MAPPO vs IPPO**: MAPPO (61.35 s pax wait, 23.65 s amb delay) loses to IPPO (55.77 s pax wait, 23.22 s amb delay) at the 26,880-step training budget, consistent with Turn T4's finding that IPPO's compact local critic learns faster per sample and unmixed local rewards give sharper ambulance credit assignment.
+- **Preemption trade-off (`MAPPO+Preempt` vs `MAPPO`)**: Ambulance delay changes from 23.65 s to 10.93 s while overall passenger wait changes from 61.35 s to 60.94 s because holding/forcing an ambulance corridor delays cross-street passengers (while still respecting `min_green=10 s` + `3 s` yellow + `2 s` all-red).
+- **Per-scenario passenger-wait losses vs baselines**: `mappo` (56.28s) > `maxpressure` (49.76s) on `cars_light`; `mappo_preempt` (54.52s) > `maxpressure` (49.76s) on `cars_light`.
+- **Deadlocked runs**: `0` deadlocked runs flagged (totals across all runs: `backlog=33`, `teleports=0`).
 - **Generalization & scope limits**: All policies were trained with a single RL seed (`seed=0`) on a synthetic 2×3 left-hand grid without pedestrians, roadside parking, or sensor noise; PCU and passenger weights remain modeling assumptions.

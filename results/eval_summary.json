@@ -25,7 +25,7 @@
     104
   ],
   "total_runs": 175,
-  "elapsed_sec": 1026.62,
+  "elapsed_sec": 156.92,
   "demand_hashes": {
     "cars_light:seed100": "60908d43842a9d1348954283b608258bf6274550deca5c3bbef730ba7fad9e7d",
     "cars_light:seed101": "3cda508a6d36af47e6476b5b89f0c9f7cad52aef0e4d69c51ad5ef52b3f23ab4",
@@ -53,30 +53,5 @@
     "ambulance_frequent:seed103": "af6ccdbad1961e16a316ee1912638dbeb036b207359478dc96e2ca7e1c4f42eb",
     "ambulance_frequent:seed104": "f40005bd2eb7448e12916124b101fc45b5fe67ff4cfb6393b239a199352c3e03"
   },
-  "deadlocked_runs": [
-    {
-      "controller": "maxpressure",
-      "scenario": "spillback_stress",
-      "seed": 104,
-      "backlog": 1,
-      "teleports": 1,
-      "throughput": 1039
-    },
-    {
-      "controller": "ippo",
-      "scenario": "spillback_stress",
-      "seed": 102,
-      "backlog": 0,
-      "teleports": 1,
-      "throughput": 1386
-    },
-    {
-      "controller": "mappo",
-      "scenario": "spillback_stress",
-      "seed": 101,
-      "backlog": 0,
-      "teleports": 1,
-      "throughput": 1291
-    }
-  ]
+  "deadlocked_runs": []
 }
