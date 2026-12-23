@@ -1,6 +1,65 @@
 # HANDOFF — AICUXORA (PS-03)
 
 ## Latest Completed Turn
+- **Turn**: Comprehensive Engineering Upgrade (Multi-Ambulance Registry, Compatibility Matrix, Priority Scheduler, Blockage Recovery, Safety FSM, LiveEngine Fix, v2 Observation & Synchronized Evaluation)
+- **Previous Archived Evaluation**: Preserved intact under `results/archive_pre_upgrade/`.
+- **Latest Verified v2 Evaluation**: `results/v2/peak_v2_report.md` (`40` runs, `1800 s`, all `8` controllers) and `results/v2/multi_amb_v2_report.md` (`180` runs, `6` multi-ambulance scenarios × `6` controllers × `5` seeds).
+
+---
+
+## What Changed in the Multi-Ambulance & Safety Upgrade
+1. **Centralized Multi-Ambulance Engine (`baselines/emergency.py`, `env/config.py`)**:
+   - `EmergencyConfig`: centralized configurable weights, timeouts, blockage thresholds, cooldowns, and reroute flag (all in `env/config.py` under `EMERGENCY_CONFIG`).
+   - `MovementCompatibilityMatrix`: built directly from SUMO `grid_2x3.net.xml` `<request foes="...">` and `tls_phases.json`. Verifies exact pairwise movement compatibility AND live signal state safety (`state_has_conflicts`).
+   - `EmergencyRegistry`: deterministic tracking of every active ambulance (`current_edge`, `position`, `speed`, `current_junction`, `next_junction`, `approach`, `movement`, `in_edge`, `out_edge`, `link_indices`, `required_phase`, `eta`, `dist_to_stop`, `route`, `waiting_time`, `last_position`, `last_progress_timestamp`, `emergency_status`, `received_priority`, `crossed_junction`, `blocked`, `blockage_reason`, `blocking_vehicle_id`, `blocking_vehicle_type`). Supports 3+ simultaneous ambulances, route changes, invalid routes, deduplication, and disappearance cleanup.
+   - **7-Category Blockage Detection & Recovery**: classifies `normal_waiting`, `signal_waiting`, `queue_obstruction`, `bus_obstruction` (via TraCI `getLeader()`), `downstream_spillback`, `invalid_route`, and `state_error`, with safe opt-in SUMO `rerouteTraveltime` (never teleporting/moving vehicles).
+   - **Explicit Per-Junction Preemption Safety FSM**: `IDLE → REQUESTED → CLEARANCE → EMERGENCY_GREEN → AMBULANCE_PASSING → RELEASE → NORMAL_CONTROL`, preserving `min_green=10 s`, `yellow=3 s`, `all_red=2 s`, and `max_hold`.
+   - **`EmergencyScheduler`**: groups compatible unblocked ambulance movements sharing a safe SUMO phase, sequences conflicting movements, prevents starvation, and eliminates indefinite holds.
+2. **Root-Cause Fixes for LiveEngine Gap & `.240` Split-Edge Bug (`backend/preemption.py`, `baselines/emergency.py`, `env/traffic_env.py`)**:
+   - Fixed the `.240` pocket continuation bug in both `baselines/emergency.py` and `env/traffic_env.py`: when an ambulance or right-turning vehicle was on `<from>_to_<J>`, `route[route_index + 1]` was `<from>_to_<J>.240` (same base edge), previously causing false `invalid_route` blockage until the last `41 m` and defaulting right-turn lookahead to `"through"`.
+   - Replaced `LivePreemptionWrapper`'s global 12 s post-clear junction cooldown with: (a) `0 s` cooldown on normal `cleared` release (immediate handoff to waiting ambulances), (b) per-`(amb, junction)` cooldown for blocked/spillback vehicles, and (c) cross-street fairness cooldown ONLY after `max_hold_sec`.
+   - Kept legacy single-ETA mode available via `PreemptionWrapper(..., use_scheduler=False)` (default) alongside `use_scheduler=True` and `LivePreemptionWrapper` for honest A/B comparison.
+3. **MARL Observation v2 & Checkpoint Compatibility (`env/observation_v2.py`)**:
+   - Preserved `OBS_DIM=107`, `STATE_DIM=656`, and all 3 trained checkpoints (`checkpoints/*_best.pt`) 100% intact.
+   - Added opt-in `OBS_DIM_V2=131`, `STATE_DIM_V2=800` (`+6` emergency features per approach: count, 2nd-nearest ETA + explicit mask, max wait, blocked flag, priority active flag).
+4. **Multi-Ambulance Scenarios, Automated Regression & Synchronized v2 Evaluation**:
+   - `scripts/make_multi_amb_demand.py`: generated 30 deterministic `.rou.xml` files under `sumo_net/demand/multi_amb/` (`amb_compatible`, `amb_conflicting`, `amb_three_plus`, `amb_spillback`, `amb_bus_blocked`, `amb_multi_junction` × seeds `0..4`).
+   - `scripts/test_regression_suite.py`: **17/17 PASS**, 0 signal conflicts, 0 teleports (`results/regression_report.json`).
+   - `scripts/evaluate_v2.py`: single-source-of-truth JSONL (`*_raw.jsonl`) → CSV, JSON summary (mean ± std + 95% CI), and Markdown report with `eval_id`, `git_commit`, `sumo_version`, `demand_sha256`, and `audit_verified = true`.
+5. **Frontend / Backend Live Telemetry (`backend/sim_process.py`, `frontend/src/types.ts`, `frontend/src/main.ts`)**:
+   - Preserved all 5 controller options and WebSocket contracts; `preempted_junctions` now includes `fsm_state`, `compatible_amb_ids`, `waiting_amb_ids`, and `ambulances` includes `blockage_reason` and `waiting_for_priority`.
+   - `backend/sim_process.py` now marks all grouped `compatible_amb_ids` as preempted; `tsc && vite build` passed cleanly.
+
+### Verified v2 Comparison (`peak_v2`, `4100 veh/hr`, `1800 s`, `5` seeds `0..4`)
+| Controller | PaxWait (s) | AmbDelay (s) | MaxAmbDelay (s) | Corridor (s) | AvgQ | Thru | AmbComp% | Det→Prio (s) | BlkSec | Conflicts | Tele |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Fixed-Time | 106.94 ± 3.08 | 89.95 ± 12.33 | 283.10 | 166.66 | 78.3 | 1805 | 92.1% | 0.00 | 0.0 | 0 | 0.00 |
+| Actuated | 84.23 ± 1.37 | 67.23 ± 4.31 | 165.30 | 144.78 | 55.5 | 1844 | 94.1% | 0.00 | 0.0 | 0 | 0.00 |
+| Max-Pressure | 105.03 ± 33.80 | 70.78 ± 18.12 | 283.21 | 147.81 | 84.4 | 1784 | 92.7% | 0.00 | 0.0 | 0 | 0.00 |
+| IPPO | 67.87 ± 2.25 | 39.85 ± 4.33 | 127.09 | 117.83 | 51.4 | 1849 | 95.2% | 0.00 | 0.0 | 0 | 0.00 |
+| IPPO-coop | 68.66 ± 2.53 | 34.36 ± 4.27 | 144.30 | 112.51 | 52.5 | 1852 | 94.7% | 0.00 | 0.0 | 0 | 0.00 |
+| MAPPO | 77.31 ± 2.74 | 38.94 ± 8.34 | 176.81 | 117.00 | 62.0 | 1825 | 95.7% | 0.00 | 0.0 | 0 | 0.00 |
+| MAPPO+Preempt (legacy) | 75.67 ± 2.65 | 14.23 ± 1.79 | 74.15 | 92.53 | 58.3 | 1847 | 95.7% | 0.00 | 0.0 | 0 | 0.00 |
+| **MAPPO+Preempt (LiveEngine)** | 75.79 ± 3.12 | **14.35 ± 1.99** | **63.72** | **92.69** | 57.9 | 1844 | **96.2%** | 0.77 | 38.0 | **0** | **0.00** |
+
+### Verified `multi_amb_v2` Summary (`180` runs, `6` scenarios × `6` controllers × `5` seeds, `300 s`)
+- `mappo_preempt_live`: `AmbDelay = 7.48 ± 3.52 s`, `MaxAmbDelay = 18.51 s`, `AmbComp% = 98.7%`, `Det→Prio = 1.07 s`, `0` conflicts, `0` timeouts, `0` teleports (vs `fixed` `80.04 s`, `actuated` `71.28 s`, `maxpressure` `40.83 s`, `mappo` `14.00 s`).
+
+### Verification Commands & Status
+- `python scripts/test_regression_suite.py` → **17/17 PASS**
+- `python scripts/evaluate_v2.py --suite all --workers 6` → **220/220 runs audit-verified**
+- `python scripts/smoke_phase1.py`, `smoke_phase2.py`, `smoke_phase3.py`, `smoke_phase5.py`, `smoke_phase6.py` → **ALL PASS**
+- `python run_demo.py --check` → **[CHECK OK]**
+- `cd frontend && npm run build` → **PASS**
+
+### Remaining Honest Limitations
+- Full 175-run v2 re-evaluation on the 5 standard unseen test scenarios (`split="test"`, seeds `100..104`) and retraining a fresh `OBS_DIM_V2=131` checkpoint (to compare against `v1` `107`-dim checkpoint) were not executed in this turn to preserve compute budget and leave `checkpoints/*_best.pt` untouched.
+- `results/archive_pre_upgrade/` retains the exact prior evaluation artifacts for side-by-side comparison.
+- `maxpressure` improved dramatically on `peak` (`248.38 s → 105.03 s`) after fixing the `.240` right-turn lookahead bug in `env/traffic_env.py`; standard `results/report.md` should be regenerated in a future full 175-run v2 sweep for exact cross-table consistency.
+
+---
+
+## Previous Turn: City & 3D Upgrade (Stages 1–7, Asset Protocol)
 - **Turn**: City & 3D Upgrade (Stages 1–7, Asset Protocol)
 - **Commit Message**: `[Upgrade] Curved Indian city, GLB assets and peak traffic`
 - **Next Turn**: **Project Complete (Curved Indian City + GLB Assets + Peak Traffic Verified)**

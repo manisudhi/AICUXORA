@@ -25,6 +25,9 @@ export interface PreemptedJunctionInfo {
   junction_id: string;
   phase_id: number;
   target_amb_id: string;
+  compatible_amb_ids?: string[];
+  waiting_amb_ids?: string[];
+  fsm_state?: string;
   hold_elapsed_sec: number;
   reason: string;
 }
@@ -33,11 +36,24 @@ export interface AmbulanceTelemetry {
   id: string;
   edge_id: string;
   lane_id: string;
+  next_junction?: string;
+  approach?: string;
+  movement?: string;
+  required_phase?: number | null;
+  eta?: number;
+  dist_to_stop?: number;
   speed: number;
   wait_sec: number;
   travel_sec: number;
   is_preempted: boolean;
+  waiting_for_priority?: boolean;
   is_stalled: boolean;
+  blocked?: boolean;
+  blockage_reason?: string;
+  blocking_vehicle_id?: string;
+  blocking_vehicle_type?: string;
+  crossed_junction?: boolean;
+  emergency_status?: string;
   status: string;
 }
 

@@ -338,6 +338,10 @@ class TrafficEnv:
             peak_path = ROOT / "sumo_net" / "demand" / "peak" / f"peak_seed{seed}.rou.xml"
             if peak_path.exists():
                 return peak_path
+        if split == "multi_amb" or scenario.startswith("amb_"):
+            ma_path = ROOT / "sumo_net" / "demand" / "multi_amb" / f"{scenario}_seed{seed}.rou.xml"
+            if ma_path.exists():
+                return ma_path
         manifest = json.loads(DEMAND_MANIFEST_PATH.read_text(encoding="utf-8"))
         split_files = manifest.get("files", {}).get(split, {})
         entry = split_files.get(scenario, {}).get(str(seed))
@@ -479,10 +483,16 @@ class TrafficEnv:
                 r_idx = int(self._traci.vehicle.getRouteIndex(vid))
                 if 0 <= r_idx < len(route) - 1:
                     cur_r = route[r_idx]
-                    nxt_r = route[r_idx + 1]
                     cur_base = cur_r[:-4] if cur_r.endswith(".240") else cur_r
-                    nxt_base = nxt_r[:-4] if nxt_r.endswith(".240") else nxt_r
-                    movement = self._turn_dir_map.get((cur_base, nxt_base), "through")
+                    nxt_base = ""
+                    for scan_idx in range(r_idx + 1, len(route)):
+                        cand_r = route[scan_idx]
+                        cand_base = cand_r[:-4] if cand_r.endswith(".240") else cand_r
+                        if cand_base == cur_base:
+                            continue
+                        nxt_base = cand_base
+                        break
+                    movement = self._turn_dir_map.get((cur_base, nxt_base), "through") if nxt_base else "through"
                     if movement == "right":
                         right_turn_vids.add(vid)
                     if is_amb:

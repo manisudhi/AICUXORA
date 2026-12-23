@@ -53,6 +53,11 @@ python run_demo.py
 python scripts/train.py --algo mappo --steps 26880 --workers 6 --rollout-steps 64 --horizon 600 --val-horizon 600 --eval-every 2688 --epochs 4 --minibatch-size 256 --seed 0
 python scripts/plot_curves.py
 
+# Multi-ambulance upgrade: regression suite & synchronized v2 evaluation (peak + 6 multi-amb scenarios)
+python scripts/make_multi_amb_demand.py
+python scripts/test_regression_suite.py
+python scripts/evaluate_v2.py --suite all --workers 6
+
 # Full unseen test evaluation (7 controllers x 5 scenarios x 5 test seeds = 175 runs, 1800 s) & report
 python scripts/evaluate_all.py --workers 6
 python scripts/make_report.py

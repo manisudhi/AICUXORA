@@ -131,7 +131,13 @@ def _build_ambulance_telemetry(
     preempted: list[dict[str, Any]],
     last_info: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    preempted_ids = {str(p.get("target_amb_id", "")) for p in preempted if p.get("target_amb_id")}
+    preempted_ids: set[str] = set()
+    for p in preempted:
+        if p.get("target_amb_id"):
+            preempted_ids.add(str(p["target_amb_id"]))
+        for cid in p.get("compatible_amb_ids", []):
+            if cid:
+                preempted_ids.add(str(cid))
     ambulances_info = last_info.get("ambulances", []) if last_info else []
     if isinstance(ctrl, LivePreemptionWrapper) and state.controller_name == "mappo_preempt":
         telemetry, _, _ = ctrl.tracker.update_from_env(

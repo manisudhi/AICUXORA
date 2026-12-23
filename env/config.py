@@ -144,6 +144,35 @@ FIXED_TIME_CYCLE_CANDIDATES: tuple[tuple[int, int, int, int], ...] = (
 )
 FIXED_TIME_OFFSET_STEPS: tuple[int, ...] = (0, 10, 15, 20)
 
+# Emergency coordination & multi-ambulance scheduler defaults
+EMERGENCY_CONFIG: dict[str, float | int | bool] = {
+    "eta_threshold_sec": 15.0,
+    "max_hold_sec": 35.0,
+    "max_hold_cooldown_sec": 10.0,       # fairness cooldown ONLY after hitting max_hold
+    "cleared_cooldown_sec": 0.0,         # immediate re-evaluation for next waiting ambulance
+    "blocked_amb_cooldown_sec": 10.0,    # per-(amb, junction) cooldown when blocked
+    "stall_speed_threshold": 0.5,        # m/s
+    "min_progress_m": 2.0,               # min displacement over stall window
+    "stall_timeout_sec": 12.0,           # wait before declaring blockage while on green
+    "spillback_occ_threshold": 0.88,     # downstream edge occupancy considered full
+    "spillback_dist_guard_m": 25.0,      # allow finishing if almost crossing stop line
+    "large_vehicle_len_m": 8.0,          # bus/large vehicle obstruction threshold
+    "leader_lookahead_m": 30.0,          # TraCI getLeader lookahead distance
+    "starvation_wait_sec": 25.0,         # boost waiting ambulances above this wait
+    "reroute_enabled": False,            # safe SUMO reroute opt-in when route invalid
+    "max_reroute_attempts": 1,
+    # Priority weights (higher score = higher priority)
+    "w_urgency": 2.0,
+    "w_inv_eta": 25.0,
+    "w_wait": 0.45,
+    "w_wait_cap_sec": 45.0,
+    "w_dist": 2.0,
+    "w_sticky": 4.0,                     # avoid interrupting an already-crossing ambulance
+    "w_starvation_boost": 8.0,           # extra boost above starvation_wait_sec
+    "w_blocked_penalty": 100.0,          # prevent blocked vehicle from monopolizing green
+    "w_compatible_bonus": 3.0,           # bonus per additional compatible ambulance in same phase
+}
+
 # Placeholder MARL defaults (used in Turn T4, centralized here per contract)
 MARL_CONFIG: dict[str, float | int] = {
     "actor_hidden": 128,

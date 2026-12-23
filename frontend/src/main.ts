@@ -456,13 +456,22 @@ function updatePreemptionBanner(
   lastPreemptedCount = preemptionEnabled ? jids.length : 0;
 
   if (preemptionEnabled && jids.length > 0) {
-    preemptBanner.textContent = `Rule-based preemption ACTIVE: ${jids.join(", ")}`;
+    const labels = preempted.map((item) => {
+      if (typeof item === "string") return item;
+      const parts = [item.junction_id];
+      if (item.fsm_state) parts.push(item.fsm_state);
+      if ((item.compatible_amb_ids?.length ?? 0) >= 2) {
+        parts.push(`×${item.compatible_amb_ids!.length}`);
+      }
+      return parts.join(":");
+    });
+    preemptBanner.textContent = `Preemption ACTIVE: ${labels.join(", ")}`;
     preemptBanner.classList.remove("hidden", "neutral");
     preemptBanner.classList.add("active");
     return;
   }
   if (preemptionEnabled) {
-    preemptBanner.textContent = "Rule-based preemption STANDBY";
+    preemptBanner.textContent = "Preemption STANDBY";
     preemptBanner.classList.remove("hidden", "active", "neutral");
     return;
   }
@@ -484,18 +493,25 @@ function updateAmbulanceTelemetryUi(ambulances: AmbulanceTelemetry[] = []): void
   }
   let totalTravel = 0.0;
   let maxTravel = 0.0;
-  const stalledIds: string[] = [];
+  const blockedReasons: string[] = [];
+  let waitingCount = 0;
   for (const amb of ambulances) {
     const trv = Number(amb.travel_sec ?? 0.0);
     totalTravel += trv;
     if (trv > maxTravel) maxTravel = trv;
-    if (amb.is_stalled) stalledIds.push(amb.id);
+    if (amb.is_stalled || amb.blocked) {
+      blockedReasons.push(amb.blockage_reason || "blocked");
+    }
+    if (amb.waiting_for_priority) waitingCount += 1;
   }
   const avgTravel = totalTravel / ambulances.length;
+  const waitText = waitingCount > 0 ? ` · WAIT(${waitingCount})` : "";
   const stalledText =
-    stalledIds.length > 0 ? ` · STALLED(${stalledIds.length})` : "";
-  ambCorridorVal.textContent = `${ambulances.length} · Avg ${avgTravel.toFixed(1)}s / Max ${maxTravel.toFixed(1)}s${stalledText}`;
-  corridorPill.classList.toggle("stalled", stalledIds.length > 0);
+    blockedReasons.length > 0
+      ? ` · BLOCKED(${blockedReasons.length}: ${[...new Set(blockedReasons)].join("/")})`
+      : "";
+  ambCorridorVal.textContent = `${ambulances.length} · Avg ${avgTravel.toFixed(1)}s / Max ${maxTravel.toFixed(1)}s${waitText}${stalledText}`;
+  corridorPill.classList.toggle("stalled", blockedReasons.length > 0);
   corridorPill.classList.remove("hidden");
 }
 
