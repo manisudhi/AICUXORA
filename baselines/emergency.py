@@ -181,10 +181,142 @@ class MovementCompatibilityMatrix:
             for g_state in self.green_states[jid].values()
         )
 
+    def resolve_phase_from_sumo(
+        self,
+        traci: Any,
+        jid: str,
+        current_edge: str,
+        next_edge: str,
+    ) -> tuple[int | None, tuple[int, ...]]:
+        """Derive phase and link indices directly from SUMO getControlledLinks + green_states."""
+        in_base = current_edge[:-4] if current_edge.endswith(".240") else current_edge
+        out_base = next_edge[:-4] if next_edge.endswith(".240") else next_edge
+        clinks = traci.trafficlight.getControlledLinks(jid)
+        matched: list[int] = []
+        for idx, conns in enumerate(clinks):
+            for fl, tl, _ in conns:
+                fe = fl.rsplit("_", 1)[0]
+                te = tl.rsplit("_", 1)[0]
+                fe_b = fe[:-4] if fe.endswith(".240") else fe
+                te_b = te[:-4] if te.endswith(".240") else te
+                if fe_b == in_base and te_b == out_base:
+                    matched.append(idx)
+        if not matched:
+            return None, ()
+        matched_t = tuple(sorted(set(matched)))
+        for p_idx, g_state in sorted(self.green_states[jid].items()):
+            if all(0 <= i < len(g_state) and g_state[i] in ("G", "g") for i in matched_t):
+                return int(p_idx), matched_t
+        return None, matched_t
+
     def link_is_green(self, jid: str, ryg_state: str, link_indices: tuple[int, ...]) -> bool:
         if not link_indices or not ryg_state:
             return False
         return any(0 <= i < len(ryg_state) and ryg_state[i] in ("G", "g") for i in link_indices)
+
+
+class AntiStarvationGuard:
+    """Lightweight live-mode guard against empty-road holds and mid-bus green cutoffs."""
+
+    def __init__(
+        self,
+        inner: Any,
+        env: Any | None = None,
+        empty_occ_eps: float = 0.02,
+        demand_occ_eps: float = 0.05,
+        bus_platoon_min_green: float = 15.0,
+        name: str | None = None,
+    ) -> None:
+        self.inner = inner
+        self.env = env
+        self.empty_occ_eps = float(empty_occ_eps)
+        self.demand_occ_eps = float(demand_occ_eps)
+        self.bus_platoon_min_green = float(bus_platoon_min_green)
+        self.name = name or getattr(inner, "name", "policy")
+        self.uses_sumo_actuated = bool(getattr(inner, "uses_sumo_actuated", False))
+
+    def bind_env(self, env: Any | None) -> None:
+        self.env = env
+
+    def reset(self) -> None:
+        self.inner.reset()
+
+    def _phase_demand_from_obs(self, obs_vec: Any) -> tuple[list[float], list[float]]:
+        # Approach order N=0, E=1, S=2, W=3; each 14 floats:
+        # zone 0-25 occ at +1, 25-75 at +4, 75-150 at +7, right-turn occ at +10.
+        tl_occ = []
+        r_occ = []
+        for i in range(4):
+            b = i * 14
+            total = float(obs_vec[b + 1] + obs_vec[b + 4] + obs_vec[b + 7])
+            rt = float(obs_vec[b + 10])
+            r_occ.append(rt)
+            tl_occ.append(max(0.0, total - rt))
+        # [P0: EW tl, P1: NS tl, P2: EW r, P3: NS r]
+        return (
+            [tl_occ[1] + tl_occ[3], tl_occ[0] + tl_occ[2], r_occ[1] + r_occ[3], r_occ[0] + r_occ[2]],
+            tl_occ,
+        )
+
+    def _has_bus_on_phase(self, jid: str, phase_idx: int) -> bool:
+        if self.env is None:
+            return False
+        vehicles = getattr(self.env, "_last_vehicles", ())
+        edge_to_app = getattr(self.env, "_edge_to_approach", {})
+        for v in vehicles:
+            if not getattr(v, "vtype", "") == "bus":
+                continue
+            mapped = edge_to_app.get(v.edge_id)
+            if mapped is None:
+                continue
+            vj, app_dir, _, p_len, m_len = mapped
+            if vj != jid:
+                continue
+            dist = (p_len - v.lane_pos) if v.edge_id.endswith(".240") else (p_len + m_len - v.lane_pos)
+            if dist > 60.0:
+                continue
+            is_right = v.edge_id.endswith(".240") and v.lane_idx == 2
+            p_bus = (2 if is_right else 0) if app_dir in ("E", "W") else (3 if is_right else 1)
+            if p_bus == phase_idx:
+                return True
+        return False
+
+    def act(self, obs: dict[str, Any], info: dict[str, Any]) -> dict[str, int]:
+        actions = dict(self.inner.act(obs, info))
+        masks = info.get("action_mask", {})
+        cur_phases = info.get("current_phase", {})
+        time_in_phase = info.get("time_in_phase", {})
+
+        for jid in JUNCTIONS:
+            mask = masks.get(jid, [True] * NUM_PHASES)
+            cur = int(cur_phases.get(jid, 0))
+            t_in = float(time_in_phase.get(jid, 0.0))
+            req = int(actions.get(jid, cur))
+            demands, _ = self._phase_demand_from_obs(obs[jid])
+
+            # Guard 1: never hold a completely empty green phase when another valid phase has demand.
+            if req == cur and demands[cur] <= self.empty_occ_eps:
+                best_p = None
+                best_d = self.demand_occ_eps
+                for p in range(NUM_PHASES):
+                    if p != cur and mask[p] and demands[p] > best_d:
+                        best_d = demands[p]
+                        best_p = p
+                if best_p is not None:
+                    actions[jid] = best_p
+                    continue
+
+            # Guard 2: avoid cutting off a queued bus/platoon immediately at 10 s when no emergency requests switch.
+            if (
+                req != cur
+                and mask[cur]
+                and t_in < self.bus_platoon_min_green
+                and demands[cur] > self.demand_occ_eps
+                and self._has_bus_on_phase(jid, cur)
+            ):
+                actions[jid] = cur
+
+        return actions
 
 
 _SHARED_COMPAT_MATRIX: MovementCompatibilityMatrix | None = None
@@ -220,7 +352,10 @@ class AmbulanceRecord:
     first_seen_time: float = 0.0
     last_position: tuple[float, float] = (0.0, 0.0)
     last_progress_timestamp: float = 0.0
+    green_stall_elapsed: float = 0.0
     last_best_dist: float = float("inf")
+    actual_signal_char: str = ""
+    link_is_green: bool = False
     emergency_status: str = "moving"  # moving | queued | waiting_priority | preempted | passing | blocked | invalid_route | arrived
     received_priority: bool = False
     priority_granted_time: float | None = None
@@ -264,6 +399,8 @@ class AmbulanceRecord:
             "is_stalled": bool(self.blocked),
             "blocked": bool(self.blocked),
             "blockage_reason": self.blockage_reason.value,
+            "actual_signal_char": self.actual_signal_char,
+            "link_is_green": bool(self.link_is_green),
             "blocking_vehicle_id": self.blocking_vehicle_id,
             "blocking_vehicle_type": self.blocking_vehicle_type,
             "crossed_junction": bool(self.crossed_junction),
@@ -497,8 +634,21 @@ class EmergencyRegistry:
                     break
 
                 if in_base and out_base:
+                    if traci is not None:
+                        p_live, l_live = self.compat.resolve_phase_from_sumo(
+                            traci, next_j, in_base, out_base
+                        )
+                    else:
+                        p_live, l_live = None, ()
                     mspec = self.compat.get_movement(next_j, in_base, out_base)
-                    if mspec is not None:
+                    if p_live is not None and l_live:
+                        link_indices = l_live
+                        req_phase = p_live
+                        if mspec is not None:
+                            movement = {"l": "left", "s": "through", "r": "right"}.get(
+                                mspec.direction, movement or "through"
+                            )
+                    elif mspec is not None:
                         link_indices = mspec.link_indices
                         req_phase = mspec.phase_idx
                         movement = {"l": "left", "s": "through", "r": "right"}.get(
@@ -522,6 +672,7 @@ class EmergencyRegistry:
                 rec._pending_detection_recorded = False
                 rec.last_best_dist = dist_to_stop
                 rec.last_progress_timestamp = sim_time
+                rec.green_stall_elapsed = 0.0
                 rec.blockage_duration = 0.0
                 rec.blocked = False
                 rec.blockage_reason = BlockageReason.NONE
@@ -550,6 +701,7 @@ class EmergencyRegistry:
                 rec.last_progress_timestamp = sim_time
                 rec.last_best_dist = min(rec.last_best_dist, dist_to_stop)
                 rec.last_position = rec.position
+                rec.green_stall_elapsed = 0.0
                 rec.blockage_duration = 0.0
 
             if dt > 0.0:
@@ -625,13 +777,19 @@ class EmergencyRegistry:
             rec.blocking_vehicle_type = ""
             return
 
-        stall_elapsed = max(0.0, sim_time - rec.last_progress_timestamp)
         is_stationary = rec.speed < self.cfg.stall_speed_threshold
-        is_green = (
-            self.compat.link_is_green(rec.next_junction, tls_state, rec.link_indices)
-            if (rec.next_junction and tls_state and rec.link_indices)
-            else False
-        )
+        sig_chars = [
+            tls_state[i] for i in rec.link_indices if 0 <= i < len(tls_state)
+        ] if (tls_state and rec.link_indices) else []
+        rec.actual_signal_char = "".join(sig_chars)
+        is_green = any(ch in ("G", "g") for ch in sig_chars)
+        rec.link_is_green = is_green
+
+        if is_stationary and is_green:
+            rec.green_stall_elapsed += dt
+        elif not is_stationary or not is_green:
+            rec.green_stall_elapsed = 0.0
+
         out_occ = float(occ_map.get(rec.out_edge, 0.0)) if rec.out_edge else 0.0
         leader_id = str(d.get("leader_id", ""))
         leader_type = str(d.get("leader_type", ""))
@@ -643,12 +801,28 @@ class EmergencyRegistry:
             and (leader_type == "bus" or leader_len >= self.cfg.large_vehicle_len_m)
         )
 
-        # Downstream spillback check (unless almost at stop line to clear box)
+        # NEVER mark an ambulance as blocked/stalled while waiting at a RED/yellow signal.
+        if not is_green:
+            rec.blocked = False
+            rec.blocking_vehicle_id = ""
+            rec.blocking_vehicle_type = ""
+            if is_stationary:
+                rec.blockage_reason = (
+                    BlockageReason.SIGNAL_WAITING
+                    if (rec.next_junction and rec.eta <= self.cfg.eta_threshold_sec)
+                    else BlockageReason.NORMAL_WAITING
+                )
+                rec.emergency_status = "waiting_priority" if rec.eta <= self.cfg.eta_threshold_sec else "queued"
+            else:
+                rec.blockage_reason = BlockageReason.NONE
+                rec.emergency_status = "preempted" if rec.received_priority else "moving"
+            return
+
         if (
             out_occ >= self.cfg.spillback_occ_threshold
             and rec.dist_to_stop > self.cfg.spillback_dist_guard_m
             and is_stationary
-            and stall_elapsed >= self.cfg.stall_timeout_sec * 0.5
+            and rec.green_stall_elapsed >= self.cfg.stall_timeout_sec * 0.5
         ):
             rec.blocked = True
             rec.blockage_reason = BlockageReason.DOWNSTREAM_SPILLBACK
@@ -666,8 +840,7 @@ class EmergencyRegistry:
             )
             return
 
-        # Stationary long enough while having green (or obstructed by bus/queue)
-        if is_stationary and stall_elapsed >= self.cfg.stall_timeout_sec:
+        if is_stationary and rec.green_stall_elapsed >= self.cfg.stall_timeout_sec:
             if is_large_leader:
                 rec.blocked = True
                 rec.blockage_reason = BlockageReason.BUS_OBSTRUCTION
@@ -686,34 +859,29 @@ class EmergencyRegistry:
                     }
                 )
                 return
-            if is_green:
-                rec.blocked = True
-                rec.blockage_reason = BlockageReason.QUEUE_OBSTRUCTION
-                rec.blocking_vehicle_id = leader_id
-                rec.blocking_vehicle_type = leader_type
-                rec.emergency_status = "blocked"
-                rec.blockage_duration += dt
-                self.total_blockage_sec += dt
-                self.blockage_events.append(
-                    {
-                        "t": sim_time,
-                        "amb_id": rec.id,
-                        "junction": rec.next_junction,
-                        "reason": "queue_obstruction",
-                        "leader_id": leader_id,
-                    }
-                )
-                return
+            rec.blocked = True
+            rec.blockage_reason = BlockageReason.QUEUE_OBSTRUCTION
+            rec.blocking_vehicle_id = leader_id
+            rec.blocking_vehicle_type = leader_type
+            rec.emergency_status = "blocked"
+            rec.blockage_duration += dt
+            self.total_blockage_sec += dt
+            self.blockage_events.append(
+                {
+                    "t": sim_time,
+                    "amb_id": rec.id,
+                    "junction": rec.next_junction,
+                    "reason": "queue_obstruction",
+                    "leader_id": leader_id,
+                }
+            )
+            return
 
-        # Not blocked — classify normal / signal waiting accurately
         rec.blocked = False
         rec.blocking_vehicle_id = ""
         rec.blocking_vehicle_type = ""
         if is_stationary:
-            if rec.next_junction and not is_green and rec.eta <= self.cfg.eta_threshold_sec:
-                rec.blockage_reason = BlockageReason.SIGNAL_WAITING
-            else:
-                rec.blockage_reason = BlockageReason.NORMAL_WAITING
+            rec.blockage_reason = BlockageReason.NORMAL_WAITING
             rec.emergency_status = "preempted" if rec.received_priority else "queued"
         else:
             rec.blockage_reason = BlockageReason.NONE
@@ -950,7 +1118,8 @@ class EmergencyScheduler:
                     fsm.waiting_amb_ids = sorted(cand_by_id.keys())
                     continue
 
-            # Build eligible unblocked pool not on per-ambulance cooldown
+            # Build eligible unblocked pool not on per-ambulance cooldown.
+            # If ALL approaching ambulances are on cooldown/blocked, do not drop to STANDBY while waiting requests exist.
             eligible = [
                 r
                 for r in cands
@@ -958,6 +1127,10 @@ class EmergencyScheduler:
                 and r.required_phase is not None
                 and sim_time >= fsm.per_amb_cooldown.get(r.id, -1.0)
             ]
+            if not eligible:
+                fallback = [r for r in cands if r.required_phase is not None and r.blockage_reason != BlockageReason.INVALID_ROUTE]
+                if fallback:
+                    eligible = fallback
 
             if not eligible:
                 if fsm.state != PreemptionState.IDLE:

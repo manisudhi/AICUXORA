@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from backend.preemption import AmbulanceTracker, LivePreemptionWrapper
+from baselines.emergency import AntiStarvationGuard
 from backend.protocol import (
     CHECKPOINT_PATH,
     MAX_SPEED,
@@ -28,7 +29,7 @@ from baselines.actuated import ActuatedController
 from baselines.base import BaseController
 from baselines.fixed_time import FixedTimeController
 from baselines.max_pressure import MaxPressureController
-from env.config import JUNCTIONS
+from env.config import DEFAULT_HORIZON, JUNCTIONS
 from env.traffic_env import TrafficEnv
 from marl.infer import MARLController
 
@@ -79,11 +80,19 @@ def _create_controller(name: str, env: TrafficEnv | None = None) -> BaseControll
     if name == "mappo":
         if not checkpoint_exists():
             raise ValueError(f"Controller '{name}' requires checkpoints/mappo_best.pt.")
-        return MARLController(checkpoint_path=CHECKPOINT_PATH, name="mappo")
+        return AntiStarvationGuard(
+            MARLController(checkpoint_path=CHECKPOINT_PATH, name="mappo"),
+            env=env,
+            name="mappo",
+        )
     if name == "mappo_preempt":
         if not checkpoint_exists():
             raise ValueError(f"Controller '{name}' requires checkpoints/mappo_best.pt.")
-        base = MARLController(checkpoint_path=CHECKPOINT_PATH, name="mappo")
+        base = AntiStarvationGuard(
+            MARLController(checkpoint_path=CHECKPOINT_PATH, name="mappo"),
+            env=env,
+            name="mappo",
+        )
         return LivePreemptionWrapper(base, env=env, name="mappo_preempt")
     raise ValueError(f"Unknown controller '{name}'.")
 
@@ -504,6 +513,25 @@ def _sim_worker_main(
             last_info = info
 
             if state.pending_reset is not None or state.shutdown:
+                continue
+
+            if env.sim_time >= float(DEFAULT_HORIZON):
+                obs, info = _reset_simulation(
+                    state.scenario,
+                    state.seed,
+                    warmup_sec=120 if state.scenario == "peak" else 0,
+                )
+                last_info = info
+                _emit_frame(
+                    frame_queue,
+                    build_reset_done_message(
+                        state.scenario,
+                        state.seed,
+                        control_epoch=state.control_epoch,
+                        controller=state.controller_name,
+                    ),
+                )
+                _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
                 continue
 
             if env._traci is not None:
