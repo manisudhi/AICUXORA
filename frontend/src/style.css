@@ -305,6 +305,22 @@ input[type="number"] {
   font-weight: 700;
 }
 
+.sig-card {
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sig-card:hover {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(30, 41, 59, 0.9);
+}
+
+.sig-card.focused {
+  border-color: var(--accent);
+  background: rgba(2, 132, 199, 0.25);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.35);
+}
+
 .sig-dot {
   width: 8px;
   height: 8px;

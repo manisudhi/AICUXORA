@@ -16,55 +16,132 @@ interface PlacementTransform {
   z: number;
   rotY: number;
   scale?: number;
+  tint?: number;
 }
 
-const SHOP_SIGNS: Array<{ en: string; regional: string; bg: string; fg: string }> = [
-  { en: "SHARMA KIRANA", regional: "शर्मा किराना स्टोर", bg: "#1d4ed8", fg: "#fef08a" },
-  { en: "BALAJI MEDICALS", regional: "ஸ்ரீ பாலாஜி மருந்தகம்", bg: "#dc2626", fg: "#ffffff" },
-  { en: "DECCAN BAKERY", regional: "డెక్కన్ బేకరీ", bg: "#b45309", fg: "#fef9c3" },
-  { en: "LAXMI TEXTILES", regional: "ಲಕ್ಷ್ಮಿ ಟೆಕ್ಸ್‌ಟೈಲ್ಸ್", bg: "#047857", fg: "#fde047" },
-  { en: "UDUPI DARSHINI", regional: "ಉಡುಪಿ ದರ್ಶಿನಿ", bg: "#7c2d12", fg: "#fde68a" },
-  { en: "ANAND BOOKS", regional: "आनंद पुस्तक भंडार", bg: "#0f766e", fg: "#f8fafc" },
-  { en: "METRO MOBILES", regional: "மெட்ரோ மொபைல்ஸ்", bg: "#312e81", fg: "#38bdf8" },
-  { en: "ROYAL TIFFINS", regional: "రాయల్ టిఫిన్ సెంటర్", bg: "#831843", fg: "#fef08a" },
+type BuildingArchetypeId =
+  | "house_pitched"
+  | "house_terrace"
+  | "duplex_house"
+  | "shophouse"
+  | "corner_cafe"
+  | "corner_grocery"
+  | "medical_clinic"
+  | "hospital"
+  | "school"
+  | "apartment"
+  | "apartment_brick";
+
+interface BuildingSpec {
+  id: BuildingArchetypeId;
+  url: string;
+  options: { targetHeight?: number; targetSize?: [number, number, number] };
+  radius: number;
+}
+
+const BUILDING_SPECS: Record<BuildingArchetypeId, BuildingSpec> = {
+  house_pitched: {
+    id: "house_pitched",
+    url: "/models/buildings/house_pitched.glb",
+    options: { targetSize: [9.8, 8.2, 8.4] },
+    radius: 6.4,
+  },
+  house_terrace: {
+    id: "house_terrace",
+    url: "/models/buildings/house_terrace.glb",
+    options: { targetSize: [11.5, 7.2, 10.5] },
+    radius: 7.4,
+  },
+  duplex_house: {
+    id: "duplex_house",
+    url: "/models/buildings/duplex_house.glb",
+    options: { targetSize: [11.2, 8.8, 10.4] },
+    radius: 7.4,
+  },
+  shophouse: {
+    id: "shophouse",
+    url: "/models/buildings/shophouse.glb",
+    options: { targetHeight: 7.8 },
+    radius: 7.2,
+  },
+  corner_cafe: {
+    id: "corner_cafe",
+    url: "/models/buildings/corner_cafe.glb",
+    options: { targetSize: [10.6, 8.4, 9.6] },
+    radius: 7.0,
+  },
+  corner_grocery: {
+    id: "corner_grocery",
+    url: "/models/buildings/corner_grocery.glb",
+    options: { targetSize: [10.2, 8.2, 9.4] },
+    radius: 6.8,
+  },
+  medical_clinic: {
+    id: "medical_clinic",
+    url: "/models/buildings/medical_clinic.glb",
+    options: { targetSize: [12.8, 8.6, 11.2] },
+    radius: 8.2,
+  },
+  hospital: {
+    id: "hospital",
+    url: "/models/buildings/hospital.glb",
+    options: { targetHeight: 11.8 },
+    radius: 8.0,
+  },
+  school: {
+    id: "school",
+    url: "/models/buildings/school.glb",
+    options: { targetHeight: 8.0 },
+    radius: 8.4,
+  },
+  apartment: {
+    id: "apartment",
+    url: "/models/buildings/apartment.glb",
+    options: { targetSize: [11.5, 14.2, 9.5] },
+    radius: 7.4,
+  },
+  apartment_brick: {
+    id: "apartment_brick",
+    url: "/models/buildings/apartment_brick.glb",
+    options: { targetSize: [12.6, 13.8, 9.8] },
+    radius: 7.8,
+  },
+};
+
+const HOUSE_POOL: BuildingArchetypeId[] = ["house_pitched", "house_terrace", "duplex_house"];
+const COMMERCIAL_POOL: BuildingArchetypeId[] = [
+  "corner_cafe",
+  "corner_grocery",
+  "medical_clinic",
+  "shophouse",
+  "school",
+  "hospital",
+];
+const APARTMENT_POOL: BuildingArchetypeId[] = ["apartment", "apartment_brick"];
+
+const MUTED_WARM_TINTS = [
+  0xffffff,
+  0xf6f0e7,
+  0xefe3d4,
+  0xf3e5d7,
+  0xeae3da,
+  0xe8dfd1,
+  0xdfe5e8,
+  0xe5e8de,
 ];
 
-function createSignboardAtlasTexture(track: <T extends { dispose: () => void }>(obj: T) => T): THREE.CanvasTexture {
-  const canvas = document.createElement("canvas");
-  canvas.width = 1024;
-  canvas.height = 512;
-  const ctx = canvas.getContext("2d")!;
-  const cols = 2;
-  const rows = 4;
-  const cw = canvas.width / cols;
-  const ch = canvas.height / rows;
+interface RoadSeg {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+}
 
-  SHOP_SIGNS.forEach((sign, idx) => {
-    const col = idx % cols;
-    const row = Math.floor(idx / cols);
-    const x0 = col * cw;
-    const y0 = row * ch;
-
-    ctx.fillStyle = sign.bg;
-    ctx.fillRect(x0, y0, cw, ch);
-    ctx.strokeStyle = sign.fg;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(x0 + 8, y0 + 8, cw - 16, ch - 16);
-
-    ctx.fillStyle = sign.fg;
-    ctx.textAlign = "center";
-    ctx.font = "bold 38px sans-serif";
-    ctx.fillText(sign.en, x0 + cw * 0.5, y0 + ch * 0.44);
-
-    ctx.font = "bold 28px sans-serif";
-    ctx.fillStyle = "#ffffff";
-    ctx.fillText(sign.regional, x0 + cw * 0.5, y0 + ch * 0.76);
-  });
-
-  const tex = track(new THREE.CanvasTexture(canvas));
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.needsUpdate = true;
-  return tex;
+interface PlacedPlot {
+  x: number;
+  z: number;
+  r: number;
+  archetype: BuildingArchetypeId;
 }
 
 function addColoredBox(
@@ -76,18 +153,10 @@ function addColoredBox(
   y: number,
   z: number,
   rotY: number,
-  colorHex: number,
-  uvTile?: [number, number]
+  colorHex: number
 ): void {
   const box = new THREE.BoxGeometry(w, h, d);
-  if (uvTile) {
-    const uv = box.getAttribute("uv");
-    for (let i = 0; i < uv.count; i++) {
-      uv.setXY(i, uv.getX(i) * uvTile[0], uv.getY(i) * uvTile[1]);
-    }
-  } else if (box.getAttribute("uv")) {
-    box.deleteAttribute("uv");
-  }
+  if (box.getAttribute("uv")) box.deleteAttribute("uv");
   if (rotY !== 0) box.rotateY(rotY);
   box.translate(x, y, z);
   const nonIdx = box.toNonIndexed();
@@ -104,41 +173,37 @@ function addColoredBox(
   target.push(nonIdx);
 }
 
-function addSignQuad(
-  target: THREE.BufferGeometry[],
-  w: number,
-  h: number,
-  x: number,
-  y: number,
-  z: number,
-  rotY: number,
-  signIdx: number
-): void {
-  const plane = new THREE.PlaneGeometry(w, h);
-  const col = signIdx % 2;
-  const row = Math.floor(signIdx / 2) % 4;
-  const u0 = col * 0.5 + 0.01;
-  const u1 = col * 0.5 + 0.49;
-  const v1 = 1.0 - row * 0.25 - 0.01;
-  const v0 = 1.0 - (row + 1) * 0.25 + 0.01;
-  const uv = plane.getAttribute("uv");
-  // PlaneGeometry has 4 vertices: top-left, top-right, bottom-left, bottom-right
-  uv.setXY(0, u0, v1);
-  uv.setXY(1, u1, v1);
-  uv.setXY(2, u0, v0);
-  uv.setXY(3, u1, v0);
-
-  if (rotY !== 0) plane.rotateY(rotY);
-  plane.translate(x, y, z);
-  target.push(plane.toNonIndexed());
-  plane.dispose();
+function nearestRoadFacingYaw(px: number, pz: number, segs: RoadSeg[]): number {
+  let bestDistSq = Infinity;
+  let faceX = 0;
+  let faceZ = 1;
+  for (const seg of segs) {
+    const abx = seg.bx - seg.ax;
+    const abz = seg.bz - seg.az;
+    const lenSq = abx * abx + abz * abz;
+    const t =
+      lenSq > 1e-6
+        ? Math.max(0, Math.min(1, ((px - seg.ax) * abx + (pz - seg.az) * abz) / lenSq))
+        : 0;
+    const cx = seg.ax + abx * t;
+    const cz = seg.az + abz * t;
+    const dx = cx - px;
+    const dz = cz - pz;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      faceX = dx;
+      faceZ = dz;
+    }
+  }
+  return Math.atan2(faceX, faceZ);
 }
 
 export function buildIndianStreetLife(
   network: NetworkPayload,
   lanesByEdge: Map<string, NetworkLane[]>,
   isOffRoad: (px: number, pz: number, clearance: number) => boolean,
-  plasterTex: { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture },
+  _plasterTex: { map: THREE.Texture; normalMap: THREE.Texture; roughnessMap: THREE.Texture },
   rng: () => number,
   track: <T extends { dispose: () => void }>(obj: T) => T
 ): StreetLifeController {
@@ -146,8 +211,8 @@ export function buildIndianStreetLife(
   const buildingsGroup = new THREE.Group();
   const treesGroup = new THREE.Group();
   const landmarksGroup = new THREE.Group();
-  const streetPropsGroup = new THREE.Group(); // streetlamps, bus shelters (Medium & High)
-  const highDetailGroup = new THREE.Group(); // utility poles/wires, stalls, hoardings, parked bikes, pedestrians (High)
+  const streetPropsGroup = new THREE.Group();
+  const highDetailGroup = new THREE.Group();
 
   root.add(buildingsGroup, treesGroup, landmarksGroup, streetPropsGroup, highDetailGroup);
 
@@ -162,11 +227,23 @@ export function buildIndianStreetLife(
     return false;
   };
 
-  const facadeGeoms: THREE.BufferGeometry[] = [];
-  const windowGeoms: THREE.BufferGeometry[] = [];
-  const trimGeoms: THREE.BufferGeometry[] = [];
-  const awningGeoms: THREE.BufferGeometry[] = [];
-  const signboardGeoms: THREE.BufferGeometry[] = [];
+  const roadSegs: RoadSeg[] = [];
+  for (const edgeLanes of lanesByEdge.values()) {
+    const lane0 = edgeLanes[0];
+    if (!lane0 || lane0.shape.length < 2) continue;
+    for (let i = 0; i < lane0.shape.length - 1; i++) {
+      roadSegs.push({
+        ax: lane0.shape[i][0],
+        az: -lane0.shape[i][1],
+        bx: lane0.shape[i + 1][0],
+        bz: -lane0.shape[i + 1][1],
+      });
+    }
+  }
+
+  const compoundWallGeoms: THREE.BufferGeometry[] = [];
+  const parkBenchGeoms: THREE.BufferGeometry[] = [];
+  const parkPatchGeoms: THREE.BufferGeometry[] = [];
   const wirePositions: number[] = [];
   const pedestrianGeoms: THREE.BufferGeometry[] = [];
 
@@ -179,123 +256,121 @@ export function buildIndianStreetLife(
   const teaStallPts: PlacementTransform[] = [];
   const marketStallPts: PlacementTransform[] = [];
   const billboardPts: PlacementTransform[] = [];
-  const shophousePts: PlacementTransform[] = [];
-  const apartmentPts: PlacementTransform[] = [];
   const parkedBikePts: PlacementTransform[] = [];
 
-  const facadePalette = [
-    0xcbb79f,
-    0xd8d0c1,
-    0xb87e66,
-    0x9aa3ad,
-    0x9cad9e,
-    0xc7c1b5,
-    0xc8a77b,
-  ];
-  const awningPalette = [0x1e40af, 0x9a3412, 0x065f46, 0x991b1b, 0x92400e];
-  const shirtPalette = [0xe11d48, 0x2563eb, 0xf59e0b, 0x059669, 0xf8fafc, 0x7c3aed];
-
-  const addDetailedBuildingMass = (
-    bx: number,
-    bz: number,
-    bw: number,
-    bd: number,
-    floors: number,
-    rotY: number,
-    bodyCol: number
-  ) => {
-    const floorH = 3.2;
-    const bh = floors * floorH;
-
-    addColoredBox(
-      trimGeoms,
-      bw + 0.3,
-      0.75,
-      bd + 0.3,
-      bx,
-      0.375,
-      bz,
-      rotY,
-      0x646a73
-    );
-
-    addColoredBox(
-      facadeGeoms,
-      bw,
-      bh,
-      bd,
-      bx,
-      bh * 0.5,
-      bz,
-      rotY,
-      bodyCol,
-      [Math.max(1, Math.round(bw / 6)), Math.max(1, Math.round(bh / 6))]
-    );
-
-    const bandStep = floors > 6 ? 2 : 1;
-    for (let fl = 1; fl < floors; fl += bandStep) {
-      const fy = fl * floorH;
-      addColoredBox(
-        trimGeoms,
-        bw + 0.34,
-        0.22,
-        bd + 0.34,
-        bx,
-        fy,
-        bz,
-        rotY,
-        0x78736a
-      );
-      addColoredBox(
-        windowGeoms,
-        bw + 0.08,
-        1.05,
-        bd - 1.1,
-        bx,
-        fy + floorH * 0.48,
-        bz,
-        rotY,
-        0x1e293b
-      );
-      addColoredBox(
-        windowGeoms,
-        bw - 1.1,
-        1.05,
-        bd + 0.08,
-        bx,
-        fy + floorH * 0.48,
-        bz,
-        rotY,
-        0x273549
-      );
-    }
-
-    const parapetH = 0.65;
-    const parapetT = 0.38;
-    const cosR = Math.cos(rotY);
-    const sinR = Math.sin(rotY);
-    const placeLocal = (lx: number, ly: number, lz: number, pw: number, ph: number, pd: number, col: number) => {
-      const wx = bx + lx * cosR + lz * sinR;
-      const wz = bz - lx * sinR + lz * cosR;
-      addColoredBox(trimGeoms, pw, ph, pd, wx, ly, wz, rotY, col);
-    };
-    placeLocal(0, bh + parapetH * 0.5, bd * 0.5 - parapetT * 0.5, bw, parapetH, parapetT, 0x8c877e);
-    placeLocal(0, bh + parapetH * 0.5, -bd * 0.5 + parapetT * 0.5, bw, parapetH, parapetT, 0x8c877e);
-    placeLocal(bw * 0.5 - parapetT * 0.5, bh + parapetH * 0.5, 0, parapetT, parapetH, bd - parapetT * 2, 0x8c877e);
-    placeLocal(-bw * 0.5 + parapetT * 0.5, bh + parapetH * 0.5, 0, parapetT, parapetH, bd - parapetT * 2, 0x8c877e);
-    placeLocal(bw * 0.14, bh + 0.9, -bd * 0.14, Math.min(3.4, bw * 0.3), 1.8, Math.min(3.0, bd * 0.3), 0x6b7280);
+  const buildingPts: Record<BuildingArchetypeId, PlacementTransform[]> = {
+    house_pitched: [],
+    house_terrace: [],
+    duplex_house: [],
+    shophouse: [],
+    corner_cafe: [],
+    corner_grocery: [],
+    medical_clinic: [],
+    hospital: [],
+    school: [],
+    apartment: [],
+    apartment_brick: [],
   };
 
-  let lastPaletteIdx = -1;
-  const placedBuildings: Array<{ x: number; z: number; r: number }> = [];
-  const clearOfBuildings = (x: number, z: number, r: number): boolean => {
-    for (const b of placedBuildings) {
-      if (Math.hypot(x - b.x, z - b.z) < r + b.r) return false;
+  const shirtPalette = [0xb91c1c, 0x1d4ed8, 0xd97706, 0x047857, 0xe2e8f0, 0x4338ca];
+
+  let lastTintIdx = -1;
+  const pickTint = (): number => {
+    let idx = Math.floor(rng() * MUTED_WARM_TINTS.length);
+    if (idx === lastTintIdx) idx = (idx + 1) % MUTED_WARM_TINTS.length;
+    lastTintIdx = idx;
+    return MUTED_WARM_TINTS[idx];
+  };
+
+  const placedPlots: PlacedPlot[] = [];
+  let totalPlots = 0;
+  let shophouseCount = 0;
+
+  const clearOfPlots = (x: number, z: number, r: number): boolean => {
+    for (const p of placedPlots) {
+      if (Math.hypot(x - p.x, z - p.z) < r + p.r) return false;
     }
     return true;
   };
 
-  // 1. Corridor-aligned modular buildings, streetlamps, utility poles+wires, stalls, trees & parked scooters
+  const neighborArchetypes = (x: number, z: number, radius = 32.0): Set<BuildingArchetypeId> => {
+    const blocked = new Set<BuildingArchetypeId>();
+    for (const p of placedPlots) {
+      if (Math.hypot(x - p.x, z - p.z) < radius) {
+        blocked.add(p.archetype);
+      }
+    }
+    return blocked;
+  };
+
+  const pickNonRepeating = (
+    pool: BuildingArchetypeId[],
+    blocked: Set<BuildingArchetypeId>
+  ): BuildingArchetypeId => {
+    const allowShophouse = shophouseCount < Math.max(2, Math.floor(totalPlots * 0.14));
+    const filtered = pool.filter(
+      (id) => !blocked.has(id) && (id !== "shophouse" || allowShophouse)
+    );
+    if (filtered.length > 0) {
+      return filtered[Math.floor(rng() * filtered.length)];
+    }
+    const fallback = (Object.keys(BUILDING_SPECS) as BuildingArchetypeId[]).filter(
+      (id) => !blocked.has(id) && (id !== "shophouse" || allowShophouse)
+    );
+    if (fallback.length > 0) {
+      return fallback[Math.floor(rng() * fallback.length)];
+    }
+    return pool[Math.floor(rng() * pool.length)];
+  };
+
+  const placePlot = (
+    x: number,
+    z: number,
+    preferredCategory: "house" | "commercial" | "apartment",
+    forcedId?: BuildingArchetypeId,
+    forcedRotY?: number
+  ): boolean => {
+    const blocked = neighborArchetypes(x, z, 32.0);
+    const id =
+      forcedId ??
+      pickNonRepeating(
+        preferredCategory === "house"
+          ? HOUSE_POOL
+          : preferredCategory === "commercial"
+          ? COMMERCIAL_POOL
+          : APARTMENT_POOL,
+        blocked
+      );
+    const spec = BUILDING_SPECS[id];
+    const sc = 0.92 + rng() * 0.16;
+    const clearR = spec.radius * sc + 2.2;
+    if (!isOffRoad(x, z, clearR) || !clearOfPlots(x, z, spec.radius * sc * 0.92)) {
+      return false;
+    }
+    const rotY = forcedRotY ?? nearestRoadFacingYaw(x, z, roadSegs);
+    buildingPts[id].push({ x, y: 0, z, rotY, scale: sc, tint: pickTint() });
+    placedPlots.push({ x, z, r: spec.radius * sc * 0.90, archetype: id });
+    totalPlots += 1;
+    if (id === "shophouse") shophouseCount += 1;
+    return true;
+  };
+
+  const addPocketPark = (px: number, pz: number) => {
+    addColoredBox(parkPatchGeoms, 14.0, 0.06, 12.0, px, 0.03, pz, 0, 0x5c7252);
+    addColoredBox(parkBenchGeoms, 2.2, 0.48, 0.65, px - 1.5, 0.28, pz + 1.0, 0, 0x7c5333);
+    addColoredBox(parkBenchGeoms, 2.2, 0.48, 0.65, px + 2.2, 0.28, pz - 1.2, Math.PI * 0.5, 0x7c5333);
+    treeNeemPts.push({ x: px - 4.0, y: 0, z: pz - 3.0, rotY: rng() * Math.PI * 2, scale: 0.92 });
+    treePalmPts.push({ x: px + 4.2, y: 0, z: pz + 2.8, rotY: rng() * Math.PI * 2, scale: 0.90 });
+    placedPlots.push({ x: px, z: pz, r: 7.2, archetype: "school" });
+    totalPlots += 1;
+  };
+
+  const addCompoundWalls = (cx: number, cz: number, hw: number, hd: number) => {
+    addColoredBox(compoundWallGeoms, hw * 2, 1.3, 0.35, cx, 0.65, cz - hd, 0, 0xc8b8a4);
+    addColoredBox(compoundWallGeoms, hw * 2, 1.3, 0.35, cx, 0.65, cz + hd, 0, 0xc8b8a4);
+    addColoredBox(compoundWallGeoms, 0.35, 1.3, hd * 2, cx - hw, 0.65, cz, 0, 0xc8b8a4);
+  };
+
   for (const edgeLanes of lanesByEdge.values()) {
     edgeLanes.sort((a, b) => a.index - b.index);
     const curbLane = edgeLanes[0];
@@ -305,40 +380,36 @@ export function buildIndianStreetLife(
     if (cleanPts.length < 2) continue;
     const sampler = samplePolyline(cleanPts);
 
-    // Streetlamps & utility poles along footpath outer edge (avoiding last 32m near stop lines/signals)
     const poleCoords: Array<{ x: number; z: number }> = [];
-    for (let s = 26.0; s < sampler.totalLength - 32.0; s += 34.0) {
+    for (let s = 28.0; s < sampler.totalLength - 32.0; s += 36.0) {
       const pt = sampler.at(s);
-      const curbOff = curbLane.width * 0.5 + 1.25;
+      const curbOff = curbLane.width * 0.5 + 1.1;
       const sx = pt.x + pt.lx * curbOff;
       const sz = pt.z + pt.lz * curbOff;
       if (nearJunctionCenter(sx, sz, 34.0)) continue;
 
       const faceRoadRot = Math.atan2(-pt.lx, -pt.lz);
-      lampPts.push({ x: sx, y: 0.08, z: sz, rotY: faceRoadRot });
+      lampPts.push({ x: sx, y: 0.08, z: sz, rotY: faceRoadRot, scale: 0.96 + rng() * 0.08 });
 
-      // Utility pole 2.2m back on footpath outer edge (oriented perpendicular to road for wires)
-      const px = pt.x + pt.lx * (curbOff + 2.1);
-      const pz = pt.z + pt.lz * (curbOff + 2.1);
+      const px = pt.x + pt.lx * (curbOff + 1.9);
+      const pz = pt.z + pt.lz * (curbOff + 1.9);
       if (!nearJunctionCenter(px, pz, 38.0)) {
         polePts.push({ x: px, y: 0.08, z: pz, rotY: Math.atan2(pt.ux, pt.uz) });
         poleCoords.push({ x: px, z: pz });
       }
 
-      // Parked two-wheelers on footpath apron (away from carriageway!)
-      if (rng() < 0.45 && !nearJunctionCenter(sx, sz, 38.0)) {
+      if (rng() < 0.42 && !nearJunctionCenter(sx, sz, 38.0)) {
         parkedBikePts.push({
-          x: pt.x + pt.lx * (curbOff + 0.8),
+          x: pt.x + pt.lx * (curbOff + 0.7),
           y: 0.08,
-          z: pt.z + pt.lz * (curbOff + 0.8),
-          rotY: Math.atan2(pt.ux, pt.uz) + (rng() - 0.5) * 0.5,
+          z: pt.z + pt.lz * (curbOff + 0.7),
+          rotY: Math.atan2(pt.ux, pt.uz) + (rng() - 0.5) * 0.45,
         });
       }
 
-      // Footpath pedestrians (decoration only)
-      if (rng() < 0.65) {
-        const pedX = pt.x + pt.lx * (curbOff + 0.9 + rng() * 0.6);
-        const pedZ = pt.z + pt.lz * (curbOff + 0.9 + rng() * 0.6);
+      if (rng() < 0.55) {
+        const pedX = pt.x + pt.lx * (curbOff + 0.75 + rng() * 0.45);
+        const pedZ = pt.z + pt.lz * (curbOff + 0.75 + rng() * 0.45);
         const shirtCol = shirtPalette[Math.floor(rng() * shirtPalette.length)];
         addColoredBox(pedestrianGeoms, 0.36, 0.72, 0.24, pedX, 1.05, pedZ, faceRoadRot, shirtCol);
         addColoredBox(pedestrianGeoms, 0.32, 0.68, 0.22, pedX, 0.42, pedZ, faceRoadRot, 0x1e293b);
@@ -346,7 +417,6 @@ export function buildIndianStreetLife(
       }
     }
 
-    // Sagging overhead utility wires between consecutive poles along the curve
     for (let i = 0; i < poleCoords.length - 1; i++) {
       const a = poleCoords[i];
       const b = poleCoords[i + 1];
@@ -356,8 +426,8 @@ export function buildIndianStreetLife(
         for (let k = 0; k < segs; k++) {
           const t0 = k / segs;
           const t1 = (k + 1) / segs;
-          const sag0 = 0.65 * Math.sin(Math.PI * t0);
-          const sag1 = 0.65 * Math.sin(Math.PI * t1);
+          const sag0 = 0.55 * Math.sin(Math.PI * t0);
+          const sag1 = 0.55 * Math.sin(Math.PI * t1);
           wirePositions.push(
             a.x + (b.x - a.x) * t0, wireY - sag0, a.z + (b.z - a.z) * t0,
             a.x + (b.x - a.x) * t1, wireY - sag1, a.z + (b.z - a.z) * t1
@@ -366,172 +436,55 @@ export function buildIndianStreetLife(
       }
     }
 
-    // Curve-following Indian shopfronts & mid-rise buildings lining both sides
-    for (let s = 32.0; s < sampler.totalLength - 34.0; s += 24.0 + rng() * 6.0) {
+    for (let s = 34.0; s < sampler.totalLength - 34.0; s += 22.0 + rng() * 5.0) {
       const pt = sampler.at(s);
-      const bw = 11.0 + rng() * 7.5;
-      const bd = 9.5 + rng() * 5.0;
-      const setback = curbLane.width * 0.5 + 5.8 + bd * 0.5 + rng() * 4.5;
+      const setback = curbLane.width * 0.5 + 12.6 + rng() * 3.0;
       const bx = pt.x + pt.lx * setback;
       const bz = pt.z + pt.lz * setback;
-      const clearR = Math.hypot(bw, bd) * 0.5 + 3.8;
+      if (nearJunctionCenter(bx, bz, 36.0)) continue;
 
-      if (nearJunctionCenter(bx, bz, 40.0)) continue;
-      if (!isOffRoad(bx, bz, clearR) || !clearOfBuildings(bx, bz, clearR * 0.85)) continue;
-      placedBuildings.push({ x: bx, z: bz, r: clearR * 0.82 });
-
-      // Face the road (-lx, -lz)
-      const rotY = Math.atan2(-pt.lx, -pt.lz);
-      const fx = -pt.lx;
-      const fz = -pt.lz;
-
-      // Occasional downloaded shophouse/apartment GLB mixed along corridors
-      const glbRoll = rng();
-      if (glbRoll < 0.14) {
-        shophousePts.push({ x: bx, y: 0.0, z: bz, rotY, scale: 1.0 });
-        continue;
-      } else if (glbRoll < 0.24) {
-        apartmentPts.push({ x: bx, y: 0.0, z: bz, rotY, scale: 1.0 });
+      const roll = rng();
+      if (roll < 0.14 && isOffRoad(bx, bz, 9.0) && clearOfPlots(bx, bz, 7.5)) {
+        addPocketPark(bx, bz);
         continue;
       }
-
-      // Mostly 2-6 floors (7m - 20m), occasional tower (26m - 36m)
-      const floors = rng() < 0.14 ? 8 + Math.floor(rng() * 4) : 2 + Math.floor(rng() * 5);
-      const bh = floors * 3.2;
-
-      let pIdx = Math.floor(rng() * facadePalette.length);
-      if (pIdx === lastPaletteIdx) pIdx = (pIdx + 1) % facadePalette.length;
-      lastPaletteIdx = pIdx;
-      const bodyCol = facadePalette[pIdx];
-
-      addDetailedBuildingMass(bx, bz, bw, bd, floors, rotY, bodyCol);
-
-      const frontDist = bd * 0.5 + 0.08;
-      if (floors <= 6) {
-        addColoredBox(
-          trimGeoms,
-          bw * 0.78,
-          2.2,
-          0.14,
-          bx + fx * frontDist,
-          1.2,
-          bz + fz * frontDist,
-          rotY,
-          0x475569
-        );
-        const awnCol = awningPalette[Math.floor(rng() * awningPalette.length)];
-        addColoredBox(
-          awningGeoms,
-          bw * 0.84,
-          0.16,
-          1.5,
-          bx + fx * (frontDist + 0.65),
-          2.65,
-          bz + fz * (frontDist + 0.65),
-          rotY,
-          awnCol
-        );
-        addSignQuad(
-          signboardGeoms,
-          Math.min(bw * 0.74, 7.6),
-          1.25,
-          bx + fx * (frontDist + 0.10),
-          3.35,
-          bz + fz * (frontDist + 0.10),
-          rotY,
-          Math.floor(rng() * SHOP_SIGNS.length)
-        );
-      }
-
-      for (let fl = 1; fl < Math.min(floors, 6); fl++) {
-        const fy = fl * 3.2 + 1.1;
-        addColoredBox(
-          trimGeoms,
-          bw * 0.62,
-          0.95,
-          0.85,
-          bx + fx * (bd * 0.5 + 0.35),
-          fy - 0.3,
-          bz + fz * (bd * 0.5 + 0.35),
-          rotY,
-          0x334155
-        );
-      }
-
-      addColoredBox(
-        trimGeoms,
-        1.1,
-        1.2,
-        1.1,
-        bx - pt.ux * (bw * 0.2),
-        bh + 0.6,
-        bz - pt.uz * (bw * 0.2),
-        rotY,
-        0x475569
-      );
-      if (rng() < 0.75) {
-        addColoredBox(
-          trimGeoms,
-          0.85,
-          0.85,
-          0.15,
-          bx - pt.ux * (bw * 0.22),
-          bh + 0.65,
-          bz - pt.uz * (bw * 0.22),
-          rotY + 0.6,
-          0xcbd5e1
-        );
-      }
-      // Rooftop clothesline posts
-      if (floors <= 5 && rng() < 0.5) {
-        addColoredBox(trimGeoms, 0.1, 1.4, 0.1, bx - bw * 0.25, bh + 0.7, bz, rotY, 0x64748b);
-        addColoredBox(trimGeoms, 0.1, 1.4, 0.1, bx + bw * 0.25, bh + 0.7, bz, rotY, 0x64748b);
-      }
-
-      // Street-side tree in gap beside building (balanced density for 60 FPS High preset)
-      const sideTreeX = bx + pt.ux * (bw * 0.5 + 3.2) + fx * (bd * 0.35);
-      const sideTreeZ = bz + pt.uz * (bw * 0.5 + 3.2) + fz * (bd * 0.35);
-      if (rng() < 0.58 && isOffRoad(sideTreeX, sideTreeZ, 4.0) && !nearJunctionCenter(sideTreeX, sideTreeZ, 30.0)) {
-        const tRoll = rng();
-        if (tRoll < 0.42) treeNeemPts.push({ x: sideTreeX, y: 0, z: sideTreeZ, rotY: rng() * Math.PI * 2 });
-        else if (tRoll < 0.74) treePalmPts.push({ x: sideTreeX, y: 0, z: sideTreeZ, rotY: rng() * Math.PI * 2 });
-        else treeBanyanPts.push({ x: sideTreeX, y: 0, z: sideTreeZ, rotY: rng() * Math.PI * 2 });
-      }
-    }
-  }
-
-  // Interior-block mid-rise infill (populates central city blocks & outer corners cleanly)
-  const bMinX = network.bounds.min_x + 35;
-  const bMaxX = network.bounds.max_x - 35;
-  const bMinZ = -network.bounds.max_y + 35;
-  const bMaxZ = -network.bounds.min_y - 35;
-  for (let gx = bMinX; gx <= bMaxX; gx += 46) {
-    for (let gz = bMinZ; gz <= bMaxZ; gz += 46) {
-      const ix = gx + (rng() - 0.5) * 14;
-      const iz = gz + (rng() - 0.5) * 14;
-      const bw = 13 + rng() * 11;
-      const bd = 13 + rng() * 11;
-      const clearR = Math.hypot(bw, bd) * 0.5 + 6.0;
-      if (nearJunctionCenter(ix, iz, 44.0)) continue;
-      if (!isOffRoad(ix, iz, clearR) || !clearOfBuildings(ix, iz, clearR * 0.9)) continue;
-      placedBuildings.push({ x: ix, z: iz, r: clearR * 0.85 });
-
-      const floors = rng() < 0.12 ? 7 + Math.floor(rng() * 4) : 2 + Math.floor(rng() * 5);
-      let pIdx = Math.floor(rng() * facadePalette.length);
-      if (pIdx === lastPaletteIdx) pIdx = (pIdx + 1) % facadePalette.length;
-      lastPaletteIdx = pIdx;
-      const rotY = Math.floor(rng() * 4) * (Math.PI * 0.5);
-      addDetailedBuildingMass(ix, iz, bw, bd, floors, rotY, facadePalette[pIdx]);
-      if (rng() < 0.5) {
-        const tx = ix + (rng() > 0.5 ? 1 : -1) * (bw * 0.5 + 4.0);
-        if (isOffRoad(tx, iz, 4.0)) {
-          treeNeemPts.push({ x: tx, y: 0, z: iz, rotY: rng() * Math.PI * 2 });
+      const cat = roll < 0.54 ? "house" : roll < 0.80 ? "commercial" : "apartment";
+      const ok = placePlot(bx, bz, cat, undefined, Math.atan2(-pt.lx, -pt.lz));
+      if (ok && rng() < 0.45) {
+        const tx = bx + pt.ux * 9.8;
+        const tz = bz + pt.uz * 9.8;
+        if (isOffRoad(tx, tz, 3.6)) {
+          const tRoll = rng();
+          const tScale = 0.85 + rng() * 0.28;
+          if (tRoll < 0.45) treeNeemPts.push({ x: tx, y: 0, z: tz, rotY: rng() * Math.PI * 2, scale: tScale });
+          else if (tRoll < 0.78) treePalmPts.push({ x: tx, y: 0, z: tz, rotY: rng() * Math.PI * 2, scale: tScale });
+          else treeBanyanPts.push({ x: tx, y: 0, z: tz, rotY: rng() * Math.PI * 2, scale: tScale });
         }
       }
     }
   }
 
-  // 2. Signature Junction Identities & Landmarks (all placed safely off-road & behind signal sightlines)
+  const bMinX = network.bounds.min_x + 36;
+  const bMaxX = network.bounds.max_x - 36;
+  const bMinZ = -network.bounds.max_y + 36;
+  const bMaxZ = -network.bounds.min_y - 36;
+  for (let gx = bMinX; gx <= bMaxX; gx += 38) {
+    for (let gz = bMinZ; gz <= bMaxZ; gz += 38) {
+      const ix = gx + (rng() - 0.5) * 10;
+      const iz = gz + (rng() - 0.5) * 10;
+      if (nearJunctionCenter(ix, iz, 42.0)) continue;
+      if (!isOffRoad(ix, iz, 10.5) || !clearOfPlots(ix, iz, 8.2)) continue;
+
+      const roll = rng();
+      if (roll < 0.16) {
+        addPocketPark(ix, iz);
+        continue;
+      }
+      const cat = roll < 0.56 ? "house" : roll < 0.78 ? "commercial" : "apartment";
+      placePlot(ix, iz, cat);
+    }
+  }
+
   const findClearLandmarkSpot = (
     jx: number,
     jz: number,
@@ -555,31 +508,31 @@ export function buildIndianStreetLife(
     [-d * 1.35, d * 0.95],
   ];
 
-  // J1: Vegetable market with stalls & tea stall
   const j1 = junctionCenters.get("J1");
   if (j1) {
-    const spot = findClearLandmarkSpot(j1.x, j1.z, quadOffsets(34), 10.0);
+    const spot = findClearLandmarkSpot(j1.x, j1.z, quadOffsets(32), 10.0);
     if (spot) {
       for (const [ox, oz, ry] of [
-        [-4.5, -3.0, 0.4],
-        [4.5, -3.0, -0.4],
-        [-4.5, 4.0, 2.5],
-        [4.5, 4.0, -2.5],
+        [-4.2, -2.8, 0.3],
+        [4.2, -2.8, -0.3],
+        [-4.2, 3.8, 2.6],
+        [4.2, 3.8, -2.6],
       ]) {
         marketStallPts.push({ x: spot.x + ox, y: 0, z: spot.z + oz, rotY: ry });
       }
-      teaStallPts.push({ x: spot.x, y: 0, z: spot.z + 0.5, rotY: 0 });
+      teaStallPts.push({ x: spot.x, y: 0, z: spot.z + 0.4, rotY: 0 });
     }
   }
 
-  // J2: Temple & Bus Stand
   const j2 = junctionCenters.get("J2");
   if (j2) {
-    const spot = findClearLandmarkSpot(j2.x, j2.z, quadOffsets(38), 12.0);
+    const spot = findClearLandmarkSpot(j2.x, j2.z, quadOffsets(34), 10.0);
     if (spot) {
+      placedPlots.push({ x: spot.x, z: spot.z, r: 9.5, archetype: "shophouse" });
+      addCompoundWalls(spot.x, spot.z, 8.6, 8.6);
       void loadGlbCached("/models/buildings/temple.glb").then((gltf) => {
-        const parts = extractNormalizedParts(gltf.scene, { targetHeight: 19.0 });
-        const inst = buildInstancedAsset(parts, [{ x: spot.x, y: 0, z: spot.z, rotY: -Math.PI / 4 }]);
+        const parts = extractNormalizedParts(gltf.scene, { targetHeight: 12.5 });
+        const inst = buildInstancedAsset(parts, [{ x: spot.x, y: 0, z: spot.z, rotY: 0 }]);
         landmarksGroup.add(inst.group);
         track(inst);
       });
@@ -591,18 +544,18 @@ export function buildIndianStreetLife(
     }
   }
 
-  // J3: IT offices with glass towers
   const j3 = junctionCenters.get("J3");
   if (j3) {
-    const s1 = findClearLandmarkSpot(j3.x, j3.z, [[40, -40], [-40, 40]], 12.0);
-    const s2 = findClearLandmarkSpot(j3.x, j3.z, [[-40, -40], [40, 40]], 12.0);
+    const s1 = findClearLandmarkSpot(j3.x, j3.z, [[36, -36], [-36, 36]], 10.0);
+    const s2 = findClearLandmarkSpot(j3.x, j3.z, [[-36, -36], [36, 36]], 10.0);
     const towerSpots = [s1, s2].filter((s): s is { x: number; z: number } => s !== null);
     if (towerSpots.length > 0) {
+      for (const sp of towerSpots) placedPlots.push({ x: sp.x, z: sp.z, r: 8.5, archetype: "apartment" });
       void loadGlbCached("/models/buildings/office_tower.glb").then((gltf) => {
-        const parts = extractNormalizedParts(gltf.scene, { targetHeight: 34.0 });
+        const parts = extractNormalizedParts(gltf.scene, { targetSize: [12.0, 15.0, 10.8] });
         const inst = buildInstancedAsset(
           parts,
-          towerSpots.map((sp, i) => ({ x: sp.x, y: 0, z: sp.z, rotY: i * 1.1 }))
+          towerSpots.map((sp, i) => ({ x: sp.x, y: 0, z: sp.z, rotY: i * (Math.PI * 0.5) }))
         );
         landmarksGroup.add(inst.group);
         track(inst);
@@ -610,55 +563,39 @@ export function buildIndianStreetLife(
     }
   }
 
-  // J4: Residential colony with compound walls
   const j4 = junctionCenters.get("J4");
   if (j4) {
-    const spot = findClearLandmarkSpot(j4.x, j4.z, quadOffsets(38), 12.0);
+    const spot = findClearLandmarkSpot(j4.x, j4.z, quadOffsets(36), 10.0);
     if (spot) {
-      apartmentPts.push({ x: spot.x, y: 0, z: spot.z, rotY: 0.5, scale: 1.15 });
-      // Low compound perimeter walls around J4 colony
-      addColoredBox(trimGeoms, 22, 1.9, 0.5, spot.x, 0.95, spot.z - 11.5, 0, 0xd6bfa3);
-      addColoredBox(trimGeoms, 22, 1.9, 0.5, spot.x, 0.95, spot.z + 11.5, 0, 0xd6bfa3);
-      addColoredBox(trimGeoms, 0.5, 1.9, 22, spot.x - 11.5, 0.95, spot.z, 0, 0xd6bfa3);
-      treeBanyanPts.push({ x: spot.x + 11, y: 0, z: spot.z + 9, rotY: 0.4 });
+      placePlot(spot.x, spot.z, "apartment", "apartment");
+      addCompoundWalls(spot.x, spot.z, 8.2, 7.6);
+      treeBanyanPts.push({ x: spot.x + 9.2, y: 0, z: spot.z + 7.2, rotY: 0.4, scale: 0.95 });
     }
   }
 
-  // J5: Shopping street (hoardings + bus shelter + stalls)
   const j5 = junctionCenters.get("J5");
   if (j5) {
-    const spot = findClearLandmarkSpot(j5.x, j5.z, quadOffsets(35), 9.0);
+    const spot = findClearLandmarkSpot(j5.x, j5.z, quadOffsets(33), 9.0);
     if (spot) {
-      billboardPts.push({ x: spot.x, y: 0, z: spot.z, rotY: -0.7 });
-      shophousePts.push({ x: spot.x - 12, y: 0, z: spot.z + 6, rotY: 0.1 });
-      shelterPts.push({ x: spot.x + 7, y: 0.08, z: spot.z - 6, rotY: Math.PI / 2 });
+      billboardPts.push({ x: spot.x, y: 0, z: spot.z, rotY: -Math.PI * 0.25 });
+      placePlot(spot.x - 11, spot.z + 5, "commercial", "corner_cafe");
+      shelterPts.push({ x: spot.x + 7, y: 0.08, z: spot.z - 5, rotY: Math.PI / 2 });
     }
   }
 
-  // J6: Hospital and School
   const j6 = junctionCenters.get("J6");
   if (j6) {
-    const hSpot = findClearLandmarkSpot(j6.x, j6.z, [[-38, -38], [38, 38]], 12.0);
-    const schSpot = findClearLandmarkSpot(j6.x, j6.z, [[38, -38], [-38, 38]], 12.0);
+    const hSpot = findClearLandmarkSpot(j6.x, j6.z, [[-36, -36], [36, 36]], 10.0);
+    const schSpot = findClearLandmarkSpot(j6.x, j6.z, [[36, -36], [-36, 36]], 10.0);
     if (hSpot) {
-      void loadGlbCached("/models/buildings/hospital.glb").then((gltf) => {
-        const parts = extractNormalizedParts(gltf.scene, { targetHeight: 18.0 });
-        const inst = buildInstancedAsset(parts, [{ x: hSpot.x, y: 0, z: hSpot.z, rotY: 0.3 }]);
-        landmarksGroup.add(inst.group);
-        track(inst);
-      });
+      placePlot(hSpot.x, hSpot.z, "commercial", "hospital");
+      addCompoundWalls(hSpot.x, hSpot.z, 8.8, 7.2);
     }
     if (schSpot) {
-      void loadGlbCached("/models/buildings/school.glb").then((gltf) => {
-        const parts = extractNormalizedParts(gltf.scene, { targetHeight: 13.0 });
-        const inst = buildInstancedAsset(parts, [{ x: schSpot.x, y: 0, z: schSpot.z, rotY: -0.4 }]);
-        landmarksGroup.add(inst.group);
-        track(inst);
-      });
+      placePlot(schSpot.x, schSpot.z, "commercial", "school");
     }
   }
 
-  // Flush merged modular geometry layers
   const mergeAndAdd = (
     geoms: THREE.BufferGeometry[],
     mat: THREE.Material,
@@ -676,63 +613,26 @@ export function buildIndianStreetLife(
   };
 
   mergeAndAdd(
-    facadeGeoms,
-    track(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        normalMap: plasterTex.normalMap,
-        normalScale: new THREE.Vector2(0.50, 0.50),
-        roughnessMap: plasterTex.roughnessMap,
-        roughness: 0.86,
-        metalness: 0.03,
-      })
-    ),
+    compoundWallGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.90, metalness: 0.02 })),
     buildingsGroup,
     true,
     true
   );
-
   mergeAndAdd(
-    trimGeoms,
-    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72, metalness: 0.15 })),
-    buildingsGroup,
+    parkPatchGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.96 })),
+    treesGroup,
+    false,
+    true
+  );
+  mergeAndAdd(
+    parkBenchGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85 })),
+    streetPropsGroup,
     true,
     true
   );
-
-  mergeAndAdd(
-    windowGeoms,
-    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, metalness: 0.45 })),
-    buildingsGroup,
-    false,
-    false
-  );
-
-  mergeAndAdd(
-    awningGeoms,
-    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.0 })),
-    buildingsGroup,
-    true,
-    false
-  );
-
-  const signAtlas = createSignboardAtlasTexture(track);
-  mergeAndAdd(
-    signboardGeoms,
-    track(
-      new THREE.MeshStandardMaterial({
-        map: signAtlas,
-        emissiveMap: signAtlas,
-        emissive: new THREE.Color(0x303030),
-        roughness: 0.45,
-        side: THREE.DoubleSide,
-      })
-    ),
-    buildingsGroup,
-    false,
-    false
-  );
-
   mergeAndAdd(
     pedestrianGeoms,
     track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 })),
@@ -748,11 +648,10 @@ export function buildIndianStreetLife(
     highDetailGroup.add(new THREE.LineSegments(wireGeom, wireMat));
   }
 
-  // Kick off async instanced GLB loads for trees, props, and recurring Indian buildings
   const spawnInstanced = (
     url: string,
     pts: PlacementTransform[],
-    height: number,
+    options: { targetHeight?: number; targetSize?: [number, number, number] },
     targetGroup: THREE.Group,
     castShadow = true,
     doubleSided = false
@@ -761,7 +660,7 @@ export function buildIndianStreetLife(
     void loadGlbCached(url)
       .then((gltf) => {
         const parts = extractNormalizedParts(gltf.scene, {
-          targetHeight: height,
+          ...options,
           doubleSided,
         });
         const inst = buildInstancedAsset(parts, pts, { castShadow, receiveShadow: true });
@@ -769,27 +668,30 @@ export function buildIndianStreetLife(
         track(inst);
       })
       .catch((err) => {
-        console.warn(`Failed loading prop GLB ${url}:`, err);
+        console.warn(`Failed loading GLB ${url}:`, err);
       });
   };
 
-  spawnInstanced("/models/props/tree_banyan.glb", treeBanyanPts, 11.5, treesGroup, true, true);
-  spawnInstanced("/models/props/tree_neem.glb", treeNeemPts, 10.5, treesGroup, true, true);
-  spawnInstanced("/models/props/tree_palm.glb", treePalmPts, 13.0, treesGroup, true, true);
-  spawnInstanced("/models/props/street_lamp.glb", lampPts, 6.2, streetPropsGroup, false);
-  spawnInstanced("/models/props/bus_shelter.glb", shelterPts, 3.2, streetPropsGroup, true);
-  spawnInstanced("/models/props/utility_pole.glb", polePts, 7.2, highDetailGroup, false);
-  spawnInstanced("/models/props/tea_stall.glb", teaStallPts, 3.0, highDetailGroup, true);
-  spawnInstanced("/models/props/market_stall.glb", marketStallPts, 2.9, highDetailGroup, true);
-  spawnInstanced("/models/props/billboard.glb", billboardPts, 7.5, highDetailGroup, true);
-  spawnInstanced("/models/buildings/shophouse.glb", shophousePts, 11.0, buildingsGroup, true);
-  spawnInstanced("/models/buildings/apartment.glb", apartmentPts, 24.0, buildingsGroup, true);
-  spawnInstanced("/models/vehicles/two_wheeler.glb", parkedBikePts, 1.15, highDetailGroup, false);
+  for (const id of Object.keys(BUILDING_SPECS) as BuildingArchetypeId[]) {
+    const spec = BUILDING_SPECS[id];
+    spawnInstanced(spec.url, buildingPts[id], spec.options, buildingsGroup, true);
+  }
+
+  spawnInstanced("/models/props/tree_banyan.glb", treeBanyanPts, { targetHeight: 7.8 }, treesGroup, true, true);
+  spawnInstanced("/models/props/tree_neem.glb", treeNeemPts, { targetHeight: 6.8 }, treesGroup, true, true);
+  spawnInstanced("/models/props/tree_palm.glb", treePalmPts, { targetHeight: 8.2 }, treesGroup, true, true);
+  spawnInstanced("/models/props/street_lamp.glb", lampPts, { targetHeight: 7.0 }, streetPropsGroup, false);
+  spawnInstanced("/models/props/bus_shelter.glb", shelterPts, { targetHeight: 3.1 }, streetPropsGroup, true);
+  spawnInstanced("/models/props/utility_pole.glb", polePts, { targetHeight: 7.2 }, highDetailGroup, false);
+  spawnInstanced("/models/props/tea_stall.glb", teaStallPts, { targetHeight: 2.9 }, highDetailGroup, true);
+  spawnInstanced("/models/props/market_stall.glb", marketStallPts, { targetHeight: 2.8 }, highDetailGroup, true);
+  spawnInstanced("/models/props/billboard.glb", billboardPts, { targetHeight: 7.2 }, highDetailGroup, true);
+  spawnInstanced("/models/vehicles/two_wheeler.glb", parkedBikePts, { targetHeight: 1.35 }, highDetailGroup, false);
 
   const setQuality = (preset: QualityPreset) => {
     if (preset === "low") {
       buildingsGroup.visible = true;
-      landmarksGroup.visible = false;
+      landmarksGroup.visible = true;
       treesGroup.visible = false;
       streetPropsGroup.visible = false;
       highDetailGroup.visible = false;
@@ -811,8 +713,6 @@ export function buildIndianStreetLife(
   return {
     root,
     setQuality,
-    dispose: () => {
-      // Tracked objects are disposed by buildCityScene.
-    },
+    dispose: () => {},
   };
 }

@@ -28,47 +28,47 @@ const MODEL_SPECS: Record<
 > = {
   two_wheeler: {
     url: "/models/vehicles/two_wheeler.glb",
-    dims: [0.84, 1.24, 2.0],
+    dims: [0.85, 1.35, 2.1],
     rotYOffset: 0,
   },
   auto_rickshaw: {
     url: "/models/vehicles/auto_rickshaw.glb",
-    dims: [1.35, 1.72, 2.7],
+    dims: [1.35, 1.75, 2.7],
     rotYOffset: 0,
   },
   car_hatchback: {
     url: "/models/vehicles/car_hatchback.glb",
-    dims: [1.72, 1.46, 3.95],
+    dims: [1.76, 1.48, 4.15],
     rotYOffset: 0,
   },
   car_sedan: {
     url: "/models/vehicles/car_sedan.glb",
-    dims: [1.78, 1.44, 4.35],
+    dims: [1.8, 1.5, 4.4],
     rotYOffset: 0,
   },
   car_suv: {
     url: "/models/vehicles/car_suv.glb",
-    dims: [1.86, 1.68, 4.45],
+    dims: [1.88, 1.68, 4.5],
     rotYOffset: 0,
   },
   bus: {
     url: "/models/vehicles/bus.glb",
-    dims: [2.45, 3.12, 10.5],
+    dims: [2.5, 3.3, 11.0],
     rotYOffset: 0,
   },
   ambulance: {
     url: "/models/vehicles/ambulance.glb",
-    dims: [1.95, 2.25, 5.0],
+    dims: [2.15, 2.65, 6.0],
     rotYOffset: 0,
   },
 };
 
 const NOMINAL_LENGTH: Record<VehicleType, number> = {
-  two_wheeler: 2.0,
+  two_wheeler: 2.1,
   auto_rickshaw: 2.7,
-  car: 4.2,
-  bus: 10.5,
-  ambulance: 5.0,
+  car: 4.4,
+  bus: 11.0,
+  ambulance: 6.0,
 };
 
 const CAR_PAINT_PALETTE = [
@@ -302,15 +302,21 @@ export class VehicleManager {
   private readonly tmpColor = new THREE.Color();
 
   private readonly ambFxGroup = new THREE.Group();
-  private readonly ambFxByVid = new Map<string, { ring: THREE.Mesh; beacon: THREE.Mesh }>();
+  private readonly ambFxByVid = new Map<
+    string,
+    { ring: THREE.Mesh; beacon: THREE.Mesh; hitbox: THREE.Mesh }
+  >();
   private readonly ambRingGeom: THREE.RingGeometry;
   private readonly ambBeaconGeom: THREE.SphereGeometry;
+  private readonly ambHitboxGeom: THREE.BoxGeometry;
   private readonly ambRingMat: THREE.MeshBasicMaterial;
   private readonly ambBeaconMat: THREE.MeshBasicMaterial;
+  private readonly ambHitboxMat: THREE.MeshBasicMaterial;
 
   private prevFrame: BufferedFrame | null = null;
   private currFrame: BufferedFrame | null = null;
   private readonly speedByVid = new Map<string, number>();
+  private readonly ambPositions = new Map<string, THREE.Vector3>();
   private activeAmbulancePos: THREE.Vector3 | null = null;
 
   constructor() {
@@ -368,9 +374,10 @@ export class VehicleManager {
     this.ambBluePodMesh.frustumCulled = false;
     this.root.add(this.ambRedPodMesh, this.ambBluePodMesh);
 
-    this.ambRingGeom = new THREE.RingGeometry(2.8, 3.9, 32);
+    this.ambRingGeom = new THREE.RingGeometry(3.2, 4.4, 32);
     this.ambRingGeom.rotateX(-Math.PI / 2);
-    this.ambBeaconGeom = new THREE.SphereGeometry(0.52, 12, 10);
+    this.ambBeaconGeom = new THREE.SphereGeometry(0.55, 12, 10);
+    this.ambHitboxGeom = new THREE.BoxGeometry(2.15 * 1.5, 2.65 * 1.5, 6.0 * 1.5);
     this.ambRingMat = new THREE.MeshBasicMaterial({
       color: 0x22d3ee,
       transparent: true,
@@ -382,6 +389,11 @@ export class VehicleManager {
       color: 0xef4444,
       transparent: true,
       opacity: 0.92,
+    });
+    this.ambHitboxMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
     });
     this.root.add(this.ambFxGroup);
 
@@ -482,8 +494,9 @@ export class VehicleManager {
     this.brakeLightMesh.count = 0;
     this.ambRedPodMesh.count = 0;
     this.ambBluePodMesh.count = 0;
+    this.ambPositions.clear();
     for (const fx of this.ambFxByVid.values()) {
-      this.ambFxGroup.remove(fx.ring, fx.beacon);
+      this.ambFxGroup.remove(fx.ring, fx.beacon, fx.hitbox);
     }
     this.ambFxByVid.clear();
   }
@@ -524,6 +537,7 @@ export class VehicleManager {
     let brakeIdx = 0;
     let ambFxCount = 0;
     let firstAmbPos: THREE.Vector3 | null = null;
+    this.ambPositions.clear();
     const pulse = 1.0 + 0.18 * Math.sin(now * 0.009);
     const flash = Math.sin(now * 0.016) >= 0;
     this.ambBeaconMat.color.setHex(flash ? 0xef4444 : 0x38bdf8);
@@ -598,22 +612,30 @@ export class VehicleManager {
       }
 
       if (curr.type === "ambulance") {
+        const pos = new THREE.Vector3(x3, 0.0, z3);
+        this.ambPositions.set(vid, pos);
         if (firstAmbPos === null) {
-          firstAmbPos = new THREE.Vector3(x3, 0.0, z3);
+          firstAmbPos = pos;
         }
         let fx = this.ambFxByVid.get(vid);
         if (!fx) {
           const ring = new THREE.Mesh(this.ambRingGeom, this.ambRingMat);
           const beacon = new THREE.Mesh(this.ambBeaconGeom, this.ambBeaconMat);
-          this.ambFxGroup.add(ring, beacon);
-          fx = { ring, beacon };
+          const hitbox = new THREE.Mesh(this.ambHitboxGeom, this.ambHitboxMat);
+          ring.userData.ambulanceId = vid;
+          beacon.userData.ambulanceId = vid;
+          hitbox.userData.ambulanceId = vid;
+          this.ambFxGroup.add(ring, beacon, hitbox);
+          fx = { ring, beacon, hitbox };
           this.ambFxByVid.set(vid, fx);
         }
         fx.ring.visible = true;
         fx.ring.position.set(x3, 0.06, z3);
         fx.ring.scale.set(pulse, pulse, 1.0);
         fx.beacon.visible = true;
-        fx.beacon.position.set(x3, 3.25 + 0.2 * Math.sin(now * 0.008), z3);
+        fx.beacon.position.set(x3, curr.height + 0.85 + 0.2 * Math.sin(now * 0.008), z3);
+        fx.hitbox.position.set(x3, curr.height * 0.5, z3);
+        fx.hitbox.rotation.set(0.0, rotY, 0.0);
 
         if (ambFxCount < MAX_AMBULANCE_FX) {
           const sinR = Math.sin(rotY);
@@ -646,7 +668,7 @@ export class VehicleManager {
     for (const [vid, fx] of this.ambFxByVid.entries()) {
       const stillPresent = this.currFrame.vehicles.get(vid)?.type === "ambulance";
       if (!stillPresent) {
-        this.ambFxGroup.remove(fx.ring, fx.beacon);
+        this.ambFxGroup.remove(fx.ring, fx.beacon, fx.hitbox);
         this.ambFxByVid.delete(vid);
       }
     }
@@ -683,13 +705,32 @@ export class VehicleManager {
     return this.activeAmbulancePos ? this.activeAmbulancePos.clone() : null;
   }
 
+  getAmbulanceIds(): string[] {
+    return Array.from(this.ambPositions.keys()).sort();
+  }
+
+  getAmbulancePositionById(id: string): THREE.Vector3 | null {
+    const pos = this.ambPositions.get(id);
+    return pos ? pos.clone() : null;
+  }
+
+  getAmbulanceRaycastTargets(): THREE.Object3D[] {
+    const targets: THREE.Object3D[] = [];
+    for (const fx of this.ambFxByVid.values()) {
+      targets.push(fx.hitbox, fx.ring, fx.beacon);
+    }
+    return targets;
+  }
+
   dispose(): void {
     for (const g of this.fallbackGeometries) g.dispose();
     this.fallbackMaterial.dispose();
     for (const d of this.extraDisposables) d.dispose();
     this.ambRingGeom.dispose();
     this.ambBeaconGeom.dispose();
+    this.ambHitboxGeom.dispose();
     this.ambRingMat.dispose();
     this.ambBeaconMat.dispose();
+    this.ambHitboxMat.dispose();
   }
 }

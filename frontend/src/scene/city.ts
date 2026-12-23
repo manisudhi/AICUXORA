@@ -25,6 +25,8 @@ export interface CityBuildResult {
   ) => void;
   pulseEffects: (nowMs: number) => void;
   setQuality: (preset: QualityPreset) => void;
+  getJunctionCenters: () => Map<string, THREE.Vector3>;
+  getJunctionRaycastTargets: () => THREE.Object3D[];
   dispose: () => void;
 }
 
@@ -247,8 +249,7 @@ export function buildCityScene(
       });
     }
 
-    // Mitred PBR asphalt ribbon with subtle tyre-track wear
-    const laneGeom = buildMitredRibbon(lane.shape, lane.width + 0.14, 0.0, {
+    const laneGeom = buildMitredRibbon(lane.shape, lane.width + 0.04, 0.0, {
       uScale: 1.0,
       vScale: 1.0 / 11.0,
       tyreTrackShading: true,
@@ -311,13 +312,12 @@ export function buildCityScene(
     const curbLane = edgeLanes[0];
     const medLane = edgeLanes[maxLaneIdx];
 
-    // Curbside raised 3D kerb (black + yellow striped) & raised brick-paved footpath
     if (curbLane && curbLane.shape.length >= 2) {
-      const curbOffset = curbLane.width * 0.5 + 0.18;
+      const curbOffset = curbLane.width * 0.5 + 0.14;
       const kerb = buildStripedKerb3D(
         curbLane.shape,
         curbOffset,
-        0.30,
+        0.24,
         0.16,
         1.6,
         0x1d2128,
@@ -327,8 +327,8 @@ export function buildCityScene(
       );
       if (kerb) kerbGeoms.push(kerb);
 
-      const footpathOffset = curbLane.width * 0.5 + 1.95;
-      const fpRibbon = buildMitredRibbon(curbLane.shape, 3.2, 0.08, {
+      const footpathOffset = curbLane.width * 0.5 + 1.31;
+      const fpRibbon = buildMitredRibbon(curbLane.shape, 2.1, 0.08, {
         offsetLeft: footpathOffset,
         uScale: 0.6,
         vScale: 1.0 / 5.5,
@@ -629,8 +629,8 @@ export function buildCityScene(
       const postX = curbLink.stop_pos[0] - ux * 1.4 + lx * (curbLink.lane_width * 0.5 + 1.1);
       const postZ = -curbLink.stop_pos[1] - uz * 1.4 + lz * (curbLink.lane_width * 0.5 + 1.1);
 
-      const post = new THREE.CylinderGeometry(0.14, 0.17, 5.8, 8);
-      post.translate(postX, 2.9, postZ);
+      const post = new THREE.CylinderGeometry(0.14, 0.17, 6.0, 8);
+      post.translate(postX, 3.0, postZ);
       poleGeoms.push(post.toNonIndexed());
 
       const armSpan = curbLink.lane_width * 3.0 + 1.0;
@@ -639,7 +639,7 @@ export function buildCityScene(
       const arm = new THREE.BoxGeometry(armSpan, 0.16, 0.16);
       const yaw = Math.atan2(ux, uz);
       arm.rotateY(yaw);
-      arm.translate(armCx, 5.6, armCz);
+      arm.translate(armCx, 5.85, armCz);
       poleGeoms.push(arm.toNonIndexed());
 
       const laneOffsets = new Map<string, number>();
@@ -711,25 +711,25 @@ export function buildCityScene(
     for (let gz = minZ; gz <= maxZ; gz += 40) {
       const lotW = 34.0 + rng() * 5.0;
       const lotD = 34.0 + rng() * 5.0;
-      const lotClear = Math.hypot(lotW, lotD) * 0.5 + 4.8;
+      const lotClear = Math.hypot(lotW, lotD) * 0.5 + 3.2;
       if (isOffRoad(gx, gz, lotClear)) {
         const roll = rng();
-        if (roll < 0.25) {
-          const park = new THREE.BoxGeometry(lotW, 0.05, lotD);
-          park.translate(gx, 0.005, gz);
-          parkLotGeoms.push(toColoredNonIndexed(park, rng() > 0.5 ? 0x456b3d : 0x4e7544));
+        if (roll < 0.18) {
+          const park = new THREE.BoxGeometry(lotW, 0.04, lotD);
+          park.translate(gx, 0.004, gz);
+          parkLotGeoms.push(toColoredNonIndexed(park, rng() > 0.5 ? 0x627358 : 0x6a785f));
           park.dispose();
-        } else if (roll < 0.65) {
-          const pad = new THREE.BoxGeometry(lotW, 0.06, lotD);
-          pad.translate(gx, 0.01, gz);
+        } else if (roll < 0.72) {
+          const pad = new THREE.BoxGeometry(lotW, 0.05, lotD);
+          pad.translate(gx, 0.008, gz);
           const padNon = pad.toNonIndexed();
           pad.dispose();
-          applyWorldPlanarUvs(padNon, 8.0);
+          applyWorldPlanarUvs(padNon, 9.0);
           urbanPadGeoms.push(padNon);
         } else {
-          const earth = new THREE.BoxGeometry(lotW, 0.04, lotD);
-          earth.translate(gx, 0.0, gz);
-          earthLotGeoms.push(toColoredNonIndexed(earth, rng() > 0.5 ? 0x857058 : 0x76644f));
+          const earth = new THREE.BoxGeometry(lotW, 0.03, lotD);
+          earth.translate(gx, 0.002, gz);
+          earthLotGeoms.push(toColoredNonIndexed(earth, rng() > 0.5 ? 0x9b8d7a : 0x918371));
           earth.dispose();
         }
       }
@@ -807,12 +807,31 @@ export function buildCityScene(
     routeHighlightMat.opacity = 0.16 + 0.08 * Math.sin(nowMs * 0.006);
   };
 
+  const junctionCentersMap = new Map<string, THREE.Vector3>();
+  const junctionHitTargets: THREE.Object3D[] = [];
+  const jHitGeom = track(new THREE.CylinderGeometry(18, 18, 0.6, 16));
+  const jHitMat = track(
+    new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false })
+  );
+  for (const jn of network.junctions) {
+    if (!jn.is_tls) continue;
+    const pos = new THREE.Vector3(jn.coord[0], 0.3, -jn.coord[1]);
+    junctionCentersMap.set(jn.id, pos);
+    const hitMesh = new THREE.Mesh(jHitGeom, jHitMat);
+    hitMesh.position.copy(pos);
+    hitMesh.userData.junctionId = jn.id;
+    root.add(hitMesh);
+    junctionHitTargets.push(hitMesh);
+  }
+
   return {
     root,
     updateSignals,
     updateAmbulanceRoutes,
     pulseEffects,
     setQuality,
+    getJunctionCenters: () => new Map(junctionCentersMap),
+    getJunctionRaycastTargets: () => [...junctionHitTargets],
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

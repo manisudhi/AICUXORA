@@ -26,11 +26,6 @@ export function loadGlbCached(url: string): Promise<GLTF> {
   return p;
 }
 
-/**
- * Normalize a loaded GLTF scene into world-axis baked mesh parts:
- * centered at X=0, Z=0, grounded with minY=0, rotated around Y by rotYOffset,
- * and scaled to target dimensions (either uniform height or exact target [w, h, l]).
- */
 export function extractNormalizedParts(
   gltfScene: THREE.Object3D,
   options: {
@@ -44,7 +39,6 @@ export function extractNormalizedParts(
   const rotY = options.rotYOffset ?? 0;
   const preRot = new THREE.Matrix4().makeRotationY(rotY);
 
-  // Measure bounds after optional Y rotation
   const rawParts: Array<{ geom: THREE.BufferGeometry; mat: THREE.Material }> = [];
   const fullBox = new THREE.Box3();
   const tmpBox = new THREE.Box3();
@@ -88,7 +82,6 @@ export function extractNormalizedParts(
     sx = sy = sz = uni;
   }
 
-  // Transform: shift to center XZ and minY=0, then scale
   const normMat = new THREE.Matrix4()
     .makeScale(sx, sy, sz)
     .multiply(new THREE.Matrix4().makeTranslation(-center.x, -fullBox.min.y, -center.z));
@@ -103,10 +96,9 @@ export function extractNormalizedParts(
   return out;
 }
 
-/** Build an InstancedMesh group for a list of transforms [(x, y, z, rotY, scale)]. */
 export function buildInstancedAsset(
   parts: ExtractedMeshPart[],
-  transforms: Array<{ x: number; y: number; z: number; rotY: number; scale?: number }>,
+  transforms: Array<{ x: number; y: number; z: number; rotY: number; scale?: number; tint?: number }>,
   options?: { castShadow?: boolean; receiveShadow?: boolean }
 ): { group: THREE.Group; dispose: () => void } {
   const group = new THREE.Group();
@@ -116,6 +108,9 @@ export function buildInstancedAsset(
   }
 
   const dummy = new THREE.Object3D();
+  const tmpColor = new THREE.Color();
+  const hasTint = transforms.some((t) => t.tint !== undefined);
+
   for (const part of parts) {
     disposables.push(part.geometry, part.material);
     const im = new THREE.InstancedMesh(part.geometry, part.material, transforms.length);
@@ -129,8 +124,13 @@ export function buildInstancedAsset(
       dummy.scale.set(sc, sc, sc);
       dummy.updateMatrix();
       im.setMatrixAt(i, dummy.matrix);
+      if (hasTint) {
+        tmpColor.setHex(t.tint ?? 0xffffff);
+        im.setColorAt(i, tmpColor);
+      }
     }
     im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.computeBoundingSphere();
     group.add(im);
   }

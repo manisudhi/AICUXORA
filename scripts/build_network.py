@@ -223,6 +223,11 @@ def _verify_no_conflicts(net_xml: Path, jid: str, state: str, phase_idx: int) ->
     j_elem = root.find(f'.//junction[@id="{jid}"]')
     if j_elem is None:
         raise RuntimeError(f"Junction {jid} not found in {net_xml}")
+    conns = {
+        int(c.attrib["linkIndex"]): (c.attrib.get("from", ""), c.attrib.get("to", ""))
+        for c in root.findall("connection")
+        if c.attrib.get("tl") == jid and "linkIndex" in c.attrib
+    }
     requests = {int(req.attrib["index"]): req.attrib["foes"] for req in j_elem.findall("request")}
     n = len(state)
     green_indices = [i for i, ch in enumerate(state) if ch in ("G", "g")]
@@ -231,8 +236,11 @@ def _verify_no_conflicts(net_xml: Path, jid: str, state: str, phase_idx: int) ->
         for j in green_indices:
             if i == j:
                 continue
-            # SUMO foes bitstring is right-to-left (index 0 is foes[-1])
             if foes[n - 1 - j] == "1":
+                same_approach = conns.get(i, ("", ""))[0] == conns.get(j, ("", ""))[0]
+                if same_approach:
+                    if state[i] == "g" or state[j] == "g":
+                        continue
                 raise RuntimeError(
                     f"Conflict detected at {jid} phase {phase_idx}: link {i} conflicts with link {j} (state={state})"
                 )
@@ -273,6 +281,30 @@ def _apply_explicit_lengths_and_verify_shapes(net_xml: Path) -> None:
     print(f"Verified all edge shapes within 5% of original lengths (max delta: {worst_edge}).")
 
 
+def _write_shared_turn_connections(initial_net: Path, con_path: Path) -> None:
+    root = ET.parse(initial_net).getroot()
+    con_lines = ["<connections>"]
+    seen: set[tuple[str, str, str, str]] = set()
+
+    for c in root.findall("connection"):
+        fe = c.attrib.get("from", "")
+        te = c.attrib.get("to", "")
+        if not fe or not te or fe.startswith(":") or te.startswith(":"):
+            continue
+        fl = c.attrib.get("fromLane", "0")
+        tl = c.attrib.get("toLane", "0")
+        key = (fe, te, fl, tl)
+        if key in seen:
+            continue
+        seen.add(key)
+        con_lines.append(
+            f'    <connection from="{fe}" to="{te}" fromLane="{fl}" toLane="{tl}" keepClear="true"/>'
+        )
+
+    con_lines.append("</connections>")
+    con_path.write_text("\n".join(con_lines) + "\n", encoding="utf-8")
+
+
 def build_network() -> tuple[Path, Path]:
     sumo_net_dir = ROOT / "sumo_net"
     tmp_dir = sumo_net_dir / "tmp"
@@ -298,7 +330,27 @@ def build_network() -> tuple[Path, Path]:
         text=True,
     )
 
-    net = sumolib.net.readNet(str(initial_net))
+    con_path = tmp_dir / "grid.con.xml"
+    _write_shared_turn_connections(initial_net, con_path)
+    shared_net = tmp_dir / "shared.net.xml"
+    subprocess.run(
+        [
+            netconvert,
+            "-n", nod_path.relative_to(ROOT).as_posix(),
+            "-e", edg_path.relative_to(ROOT).as_posix(),
+            "-x", con_path.relative_to(ROOT).as_posix(),
+            "-o", shared_net.relative_to(ROOT).as_posix(),
+            "--lefthand",
+            "--no-turnarounds",
+            "--tls.discard-simple", "false",
+        ],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    net = sumolib.net.readNet(str(shared_net))
     tls_metadata: dict[str, dict] = {}
     tll_lines = ["<tlLogics>"]
 
@@ -334,17 +386,24 @@ def build_network() -> tuple[Path, Path]:
             for item in link_info:
                 ax = item["axis"]
                 d = item["direction"]
-                is_green = (
+                is_priority_green = (
                     (phase_idx == 0 and ax == "EW" and d in ("s", "l"))
                     or (phase_idx == 1 and ax == "NS" and d in ("s", "l"))
                     or (phase_idx == 2 and ax == "EW" and d == "r")
                     or (phase_idx == 3 and ax == "NS" and d == "r")
                 )
-                chars.append("G" if is_green else "r")
+                is_shared_merge = (
+                    (d == "r" and item["from_lane"].endswith("_1"))
+                    or (d == "s" and item["from_lane"].endswith("_2"))
+                )
+                if is_priority_green:
+                    chars.append("g" if is_shared_merge else "G")
+                else:
+                    chars.append("r")
             g_state = "".join(chars)
-            _verify_no_conflicts(initial_net, jid, g_state, phase_idx)
+            _verify_no_conflicts(shared_net, jid, g_state, phase_idx)
             green_states[str(phase_idx)] = g_state
-            yellow_states[str(phase_idx)] = "".join("y" if c == "G" else "r" for c in g_state)
+            yellow_states[str(phase_idx)] = "".join("y" if c in ("G", "g") else "r" for c in g_state)
 
         all_red = "r" * n_links
 
@@ -378,7 +437,7 @@ def build_network() -> tuple[Path, Path]:
     subprocess.run(
         [
             netconvert,
-            "-s", initial_net.relative_to(ROOT).as_posix(),
+            "-s", shared_net.relative_to(ROOT).as_posix(),
             "-i", tll_path.relative_to(ROOT).as_posix(),
             "-o", final_net.relative_to(ROOT).as_posix(),
             "--lefthand",

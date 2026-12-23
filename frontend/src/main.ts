@@ -36,6 +36,15 @@ const ACTIVE_TO_UI_CONTROLLER: Record<string, ControllerName> = {
   mappo_preempt: "mappo_preempt",
 };
 
+interface CameraTransition {
+  startPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  startTarget: THREE.Vector3;
+  endTarget: THREE.Vector3;
+  startTime: number;
+  durationMs: number;
+}
+
 const isViteDev = Boolean(
   (import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV
 );
@@ -126,20 +135,20 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xd7c4ae);
-scene.fog = new THREE.FogExp2(0xd8c6b2, 0.00052);
+scene.fog = new THREE.FogExp2(0xd8c6b2, 0.00048);
 
 const camera = new THREE.PerspectiveCamera(
   50,
   window.innerWidth / window.innerHeight,
-  1.0,
+  0.5,
   4000
 );
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.maxPolarAngle = Math.PI / 2 - 0.05;
-controls.minDistance = 24;
-controls.maxDistance = 1600;
+controls.maxPolarAngle = Math.PI / 2 - 0.06;
+controls.minDistance = 10;
+controls.maxDistance = 850;
 
 const hemiLight = new THREE.HemisphereLight(0xffe9d4, 0x4b4238, 0.72);
 scene.add(hemiLight);
@@ -194,14 +203,173 @@ let pendingController: ControllerName | null = null;
 let lastPreemptionEnabled = false;
 let lastPreemptedCount = 0;
 let isPaused = false;
-let followAmbulance = false;
+
+let focusedJunctionId: string | null = null;
+let trackedAmbulanceId: string | null = null;
+let lastTrackedAmbPos: THREE.Vector3 | null = null;
+let activeTransition: CameraTransition | null = null;
+
+const raycaster = new THREE.Raycaster();
+const pointerNdc = new THREE.Vector2();
+let pointerDownX = 0;
+let pointerDownY = 0;
 
 window.setTimeout(() => loadingOverlay.classList.add("hidden"), 6000);
 
 const junctionCards = new Map<
   string,
-  { dot: HTMLSpanElement; phaseEl: HTMLSpanElement }
+  { card: HTMLDivElement; dot: HTMLSpanElement; phaseEl: HTMLSpanElement }
 >();
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function startFlyTo(
+  targetPos: THREE.Vector3,
+  targetLook: THREE.Vector3,
+  durationMs = 700
+): void {
+  activeTransition = {
+    startPos: camera.position.clone(),
+    endPos: new THREE.Vector3(targetPos.x, Math.max(2.5, targetPos.y), targetPos.z),
+    startTarget: controls.target.clone(),
+    endTarget: new THREE.Vector3(targetLook.x, Math.max(0.0, targetLook.y), targetLook.z),
+    startTime: performance.now(),
+    durationMs,
+  };
+}
+
+function updateFocusCardUi(): void {
+  for (const [jid, entry] of junctionCards.entries()) {
+    entry.card.classList.toggle("focused", jid === focusedJunctionId);
+  }
+}
+
+function updateFollowBtnUi(): void {
+  if (!trackedAmbulanceId) {
+    btnFollowAmb.textContent = "Follow Amb";
+    btnFollowAmb.classList.remove("active");
+    return;
+  }
+  const ids = vehicleManager.getAmbulanceIds();
+  const idx = ids.indexOf(trackedAmbulanceId);
+  const label = idx >= 0 ? `Amb #${idx + 1}/${ids.length}` : trackedAmbulanceId;
+  btnFollowAmb.textContent = label;
+  btnFollowAmb.classList.add("active");
+}
+
+function releaseCameraLocks(): void {
+  focusedJunctionId = null;
+  trackedAmbulanceId = null;
+  lastTrackedAmbPos = null;
+  activeTransition = null;
+  updateFocusCardUi();
+  updateFollowBtnUi();
+}
+
+function focusJunction(jid: string): void {
+  if (!city) return;
+  const center = city.getJunctionCenters().get(jid);
+  if (!center) return;
+  trackedAmbulanceId = null;
+  lastTrackedAmbPos = null;
+  focusedJunctionId = jid;
+  updateFollowBtnUi();
+  updateFocusCardUi();
+  const endLook = new THREE.Vector3(center.x, 0.5, center.z);
+  const endPos = new THREE.Vector3(center.x + 42, 36, center.z + 46);
+  startFlyTo(endPos, endLook, 700);
+}
+
+function selectAmbulance(vid: string): void {
+  const pos = vehicleManager.getAmbulancePositionById(vid);
+  if (!pos) return;
+  focusedJunctionId = null;
+  updateFocusCardUi();
+  trackedAmbulanceId = vid;
+  lastTrackedAmbPos = pos.clone();
+  updateFollowBtnUi();
+  const endLook = new THREE.Vector3(pos.x, 1.5, pos.z);
+  const endPos = new THREE.Vector3(pos.x + 15, 11, pos.z + 18);
+  startFlyTo(endPos, endLook, 650);
+}
+
+function setOverviewCamera(smooth = true): void {
+  releaseCameraLocks();
+  const endLook = networkCenter.clone();
+  const endPos = new THREE.Vector3(networkCenter.x, 420, networkCenter.z + 490);
+  if (smooth) {
+    startFlyTo(endPos, endLook, 700);
+  } else {
+    controls.target.copy(endLook);
+    camera.position.copy(endPos);
+    controls.update();
+  }
+}
+
+controls.addEventListener("start", () => {
+  activeTransition = null;
+});
+
+canvas.addEventListener("wheel", () => {
+  activeTransition = null;
+}, { passive: true });
+
+canvas.addEventListener("pointerdown", (ev: PointerEvent) => {
+  pointerDownX = ev.clientX;
+  pointerDownY = ev.clientY;
+});
+
+canvas.addEventListener("pointerup", (ev: PointerEvent) => {
+  if (replayCtrl?.isActive()) return;
+  const dist = Math.hypot(ev.clientX - pointerDownX, ev.clientY - pointerDownY);
+  if (dist >= 5) return;
+
+  const rect = canvas.getBoundingClientRect();
+  pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+  pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointerNdc, camera);
+
+  const ambTargets = vehicleManager.getAmbulanceRaycastTargets();
+  if (ambTargets.length > 0) {
+    const ambHits = raycaster.intersectObjects(ambTargets, false);
+    if (ambHits.length > 0) {
+      const ambId = String(ambHits[0].object.userData.ambulanceId ?? "");
+      if (ambId) {
+        selectAmbulance(ambId);
+        return;
+      }
+    }
+  }
+
+  if (city) {
+    const jTargets = city.getJunctionRaycastTargets();
+    if (jTargets.length > 0) {
+      const jHits = raycaster.intersectObjects(jTargets, false);
+      if (jHits.length > 0) {
+        const jid = String(jHits[0].object.userData.junctionId ?? "");
+        if (jid) {
+          focusJunction(jid);
+        }
+      }
+    }
+  }
+});
+
+window.addEventListener("keydown", (ev: KeyboardEvent) => {
+  const tag = (ev.target as HTMLElement | null)?.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (replayCtrl?.isActive()) return;
+
+  if (ev.key >= "1" && ev.key <= "6") {
+    focusJunction(`J${ev.key}`);
+  } else if (ev.key === "0" || ev.key === "o" || ev.key === "O") {
+    setOverviewCamera(true);
+  } else if (ev.key === "Escape") {
+    releaseCameraLocks();
+  }
+});
 
 function buildJunctionCards(junctions: string[]): void {
   signalsGrid.innerHTML = "";
@@ -209,6 +377,8 @@ function buildJunctionCards(junctions: string[]): void {
   for (const jid of junctions) {
     const card = document.createElement("div");
     card.className = "sig-card";
+    card.dataset.jid = jid;
+    card.title = `Click to focus ${jid} (or press ${jid.replace("J", "")})`;
     const head = document.createElement("div");
     head.className = "sig-head";
     const title = document.createElement("span");
@@ -221,17 +391,10 @@ function buildJunctionCards(junctions: string[]): void {
     phaseEl.className = "sig-phase";
     phaseEl.textContent = "0: EW Thru+L";
     card.append(head, phaseEl);
+    card.addEventListener("click", () => focusJunction(jid));
     signalsGrid.appendChild(card);
-    junctionCards.set(jid, { dot, phaseEl });
+    junctionCards.set(jid, { card, dot, phaseEl });
   }
-}
-
-function setOverviewCamera(): void {
-  followAmbulance = false;
-  btnFollowAmb.classList.remove("active");
-  controls.target.copy(networkCenter);
-  camera.position.set(networkCenter.x, 420, networkCenter.z + 490);
-  controls.update();
 }
 
 function applyQuality(preset: QualityPreset): void {
@@ -489,6 +652,9 @@ const wsClient = new SimWsClient({
       if (msg.control_epoch !== undefined) {
         lastControlEpoch = msg.control_epoch;
       }
+      trackedAmbulanceId = null;
+      lastTrackedAmbPos = null;
+      updateFollowBtnUi();
       vehicleManager.clear();
       corridorPill.classList.add("hidden");
       corridorPill.classList.remove("stalled");
@@ -530,7 +696,7 @@ async function bootstrap(): Promise<void> {
   replayCtrl = new JudgeReplayController(network);
   buildJunctionCards(network.junctions_order);
   applyQuality(currentQuality);
-  setOverviewCamera();
+  setOverviewCamera(false);
 
   document.querySelectorAll<HTMLButtonElement>(".c-btn").forEach((btn) => {
     const c = btn.dataset.ctrl as ControllerName;
@@ -595,20 +761,19 @@ btnSpawnAmb.addEventListener("click", () => {
 });
 
 btnOverview.addEventListener("click", () => {
-  setOverviewCamera();
+  setOverviewCamera(true);
 });
 
 btnFollowAmb.addEventListener("click", () => {
-  followAmbulance = !followAmbulance;
-  btnFollowAmb.classList.toggle("active", followAmbulance);
-  const ambPos = vehicleManager.getActiveAmbulancePosition();
-  if (followAmbulance && !ambPos) {
+  const ids = vehicleManager.getAmbulanceIds();
+  if (ids.length === 0) {
+    releaseCameraLocks();
     showToast("No active ambulance yet — click 'Spawn Ambulance' or wait for one.");
-  } else if (followAmbulance && ambPos && camera.position.distanceTo(controls.target) > 90) {
-    controls.target.copy(ambPos);
-    camera.position.set(ambPos.x + 24, 20, ambPos.z + 28);
-    controls.update();
+    return;
   }
+  const curIdx = trackedAmbulanceId ? ids.indexOf(trackedAmbulanceId) : -1;
+  const nextId = ids[(curIdx + 1) % ids.length];
+  selectAmbulance(nextId);
 });
 
 btnToggleChart.addEventListener("click", () => {
@@ -654,21 +819,47 @@ function animate(): void {
     return;
   }
 
+  const now = performance.now();
   vehicleManager.update(currentSpeed, isPaused);
-  city?.pulseEffects(performance.now());
+  city?.pulseEffects(now);
 
-  if (followAmbulance) {
-    const ambPos = vehicleManager.getActiveAmbulancePosition();
-    if (ambPos) {
-      const delta = ambPos.clone().sub(controls.target);
-      controls.target.lerp(ambPos, 0.12);
-      camera.position.addScaledVector(delta, 0.12);
+  if (activeTransition) {
+    const rawT = (now - activeTransition.startTime) / activeTransition.durationMs;
+    const t = Math.min(1, Math.max(0, rawT));
+    const e = easeInOutCubic(t);
+    camera.position.lerpVectors(activeTransition.startPos, activeTransition.endPos, e);
+    controls.target.lerpVectors(activeTransition.startTarget, activeTransition.endTarget, e);
+    if (t >= 1) {
+      activeTransition = null;
+    }
+  } else if (trackedAmbulanceId) {
+    const pos = vehicleManager.getAmbulancePositionById(trackedAmbulanceId);
+    if (!pos) {
+      const remaining = vehicleManager.getAmbulanceIds();
+      if (remaining.length > 0) {
+        selectAmbulance(remaining[0]);
+      } else {
+        trackedAmbulanceId = null;
+        lastTrackedAmbPos = null;
+        updateFollowBtnUi();
+      }
+    } else {
+      if (lastTrackedAmbPos) {
+        const dx = pos.x - lastTrackedAmbPos.x;
+        const dz = pos.z - lastTrackedAmbPos.z;
+        controls.target.x += dx;
+        controls.target.z += dz;
+        camera.position.x += dx;
+        camera.position.z += dz;
+      }
+      lastTrackedAmbPos = pos.clone();
+      updateFollowBtnUi();
     }
   }
 
   controls.update();
-  controls.target.y = Math.max(0.5, controls.target.y);
-  camera.position.y = Math.max(3.5, camera.position.y);
+  controls.target.y = Math.max(0.0, controls.target.y);
+  camera.position.y = Math.max(2.5, camera.position.y);
 
   sunLight.target.position.set(
     Math.round(controls.target.x / 4) * 4,
@@ -681,7 +872,6 @@ function animate(): void {
   renderer.render(scene, camera);
 
   frameCount += 1;
-  const now = performance.now();
   if (now - lastFpsSample >= 500) {
     const fps = Math.round((frameCount * 1000) / (now - lastFpsSample));
     fpsValEl.textContent = String(fps);
@@ -704,13 +894,21 @@ animate();
     ty: number,
     tz: number
   ) => {
-    followAmbulance = false;
-    btnFollowAmb.classList.remove("active");
-    camera.position.set(px, Math.max(3.5, py), pz);
-    controls.target.set(tx, Math.max(0.5, ty), tz);
+    releaseCameraLocks();
+    camera.position.set(px, Math.max(2.5, py), pz);
+    controls.target.set(tx, Math.max(0.0, ty), tz);
     controls.update();
     renderer.render(scene, camera);
   },
+  focusJunction: (jid: string) => focusJunction(jid),
+  selectAmbulance: (vid: string) => selectAmbulance(vid),
+  getCameraState: () => ({
+    position: [camera.position.x, camera.position.y, camera.position.z],
+    target: [controls.target.x, controls.target.y, controls.target.z],
+    focusedJunctionId,
+    trackedAmbulanceId,
+    ambulanceIds: vehicleManager.getAmbulanceIds(),
+  }),
   getStats: () => ({
     fps: Number(fpsValEl.textContent || "0"),
     drawCalls: renderer.info.render.calls,

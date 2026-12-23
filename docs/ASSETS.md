@@ -49,3 +49,15 @@ Total acquired binary assets size: **24.33 MB** (limit: 5 MB/model, 80 MB total)
 | `frontend/public/textures/blue_plaster_wall/` (`color/normal/roughness.jpg`) | https://polyhaven.com/a/blue_plaster_wall | Dimitrios Savva | CC0 1.0 Universal | 1571.2 KB |
 | `frontend/public/textures/clay_plaster/` (`color/normal/roughness.jpg`) | https://polyhaven.com/a/clay_plaster | Amal Kumar | CC0 1.0 Universal | 1450.0 KB |
 | `frontend/public/hdri/belfast_sunset_puresky_1k.hdr` | https://polyhaven.com/a/belfast_sunset_puresky | Greg Zaal, Dimitrios Savva, Jarod Guest | CC0 1.0 Universal | 1162.4 KB |
+
+## Diverse Open-Source Building Pack (CC0 1.0 Public Domain — mint.gg)
+
+| Local Path | Source Page URL | License | Size (KB) | Triangles |
+|---|---|---|---:|---:|
+| `frontend/public/models/buildings/house_pitched.glb` | https://mint.gg/free-3d-models/30x40-house | CC0 1.0 | 666.4 | 14,316 |
+| `frontend/public/models/buildings/house_terrace.glb` | https://mint.gg/free-3d-models/modern-bungalow-house | CC0 1.0 | 612.2 | 15,086 |
+| `frontend/public/models/buildings/duplex_house.glb` | https://mint.gg/free-3d-models/duplex-house | CC0 1.0 | 725.1 | 15,118 |
+| `frontend/public/models/buildings/corner_cafe.glb` | https://mint.gg/free-3d-models/corner-cafe-building | CC0 1.0 | 776.4 | 17,030 |
+| `frontend/public/models/buildings/corner_grocery.glb` | https://mint.gg/free-3d-models/corner-grocery-store | CC0 1.0 | 806.6 | 17,480 |
+| `frontend/public/models/buildings/medical_clinic.glb` | https://mint.gg/free-3d-models/medical-clinic | CC0 1.0 | 616.7 | 14,650 |
+| `frontend/public/models/buildings/apartment_brick.glb` | https://mint.gg/free-3d-models/brick-apartment-building | CC0 1.0 | 735.0 | 15,460 |
