@@ -19,7 +19,10 @@ import {
 export interface CityBuildResult {
   root: THREE.Group;
   updateSignals: (signals: Record<string, SignalState>) => void;
-  updateAmbulanceRoutes: (routes: Record<string, string[]>) => void;
+  updateAmbulanceRoutes: (
+    routes: Record<string, string[]>,
+    showCorridorHighlight?: boolean
+  ) => void;
   pulseEffects: (nowMs: number) => void;
   setQuality: (preset: QualityPreset) => void;
   dispose: () => void;
@@ -526,14 +529,13 @@ export function buildCityScene(
   );
   addMergedStdLayer(medianPlantGeoms, medianPlantMat, true, true, footpathGroup);
 
-  // 1b. Pre-built ambulance route tint overlays per edge_id (mitred curves!)
   const routeHighlightGroup = new THREE.Group();
   root.add(routeHighlightGroup);
   const routeHighlightMat = track(
     new THREE.MeshBasicMaterial({
       color: 0x22d3ee,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.20,
       depthWrite: false,
     })
   );
@@ -780,7 +782,16 @@ export function buildCityScene(
     streetLife.setQuality(preset);
   };
 
-  const updateAmbulanceRoutes = (routes: Record<string, string[]>) => {
+  const updateAmbulanceRoutes = (
+    routes: Record<string, string[]>,
+    showCorridorHighlight = false
+  ) => {
+    if (!showCorridorHighlight) {
+      for (const mesh of edgeRouteMeshes.values()) {
+        mesh.visible = false;
+      }
+      return;
+    }
     const activeEdges = new Set<string>();
     for (const edgeList of Object.values(routes)) {
       for (const eid of edgeList) {
@@ -793,7 +804,7 @@ export function buildCityScene(
   };
 
   const pulseEffects = (nowMs: number) => {
-    routeHighlightMat.opacity = 0.34 + 0.16 * Math.sin(nowMs * 0.006);
+    routeHighlightMat.opacity = 0.16 + 0.08 * Math.sin(nowMs * 0.006);
   };
 
   return {

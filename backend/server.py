@@ -1,5 +1,3 @@
-"""FastAPI WebSocket & REST server for AICUXORA live 3D traffic demo."""
-
 from __future__ import annotations
 
 import asyncio
@@ -11,59 +9,60 @@ from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
 
 from env.config import ALL_SCENARIOS, ROOT
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.network import get_network_payload  # noqa: E402
-from backend.protocol import (  # noqa: E402
+from backend.network import get_network_payload
+from backend.protocol import (
     ALL_CONTROLLERS,
     available_controllers,
+    build_controller_ack_message,
     build_error_message,
     checkpoint_exists,
     parse_client_command,
+    to_active_controller,
 )
-from backend.sim_process import SimManager  # noqa: E402
+from backend.sim_process import SimManager
 
 
 class _ClientHub:
-    """Manages multiple WebSocket clients with per-client latest-frame queues."""
-
     def __init__(self) -> None:
         self._clients: dict[WebSocket, asyncio.Queue[str]] = {}
         self._tasks: dict[WebSocket, asyncio.Task[None]] = {}
 
-    def register(self, ws: WebSocket, initial_tick_json: str | None) -> None:
+    async def _sender_loop(self, ws: WebSocket, q: asyncio.Queue[str]) -> None:
+        try:
+            while True:
+                payload = await q.get()
+                await ws.send_text(payload)
+        except Exception:
+            pass
+
+    def register(self, ws: WebSocket, initial_tick_json: str | None = None) -> None:
         q: asyncio.Queue[str] = asyncio.Queue(maxsize=4)
         if initial_tick_json is not None:
-            q.put_nowait(initial_tick_json)
+            try:
+                q.put_nowait(initial_tick_json)
+            except asyncio.QueueFull:
+                pass
         self._clients[ws] = q
         self._tasks[ws] = asyncio.create_task(self._sender_loop(ws, q))
 
     def unregister(self, ws: WebSocket) -> None:
-        task = self._tasks.pop(ws, None)
-        if task is not None and not task.done():
-            task.cancel()
         self._clients.pop(ws, None)
-
-    async def _sender_loop(self, ws: WebSocket, q: asyncio.Queue[str]) -> None:
-        try:
-            while True:
-                msg_text = await q.get()
-                await ws.send_text(msg_text)
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+        task = self._tasks.pop(ws, None)
+        if task is not None:
+            task.cancel()
 
     def broadcast(self, msg_text: str, is_tick: bool) -> None:
         for ws, q in list(self._clients.items()):
             if is_tick and q.full():
-                # Drop oldest buffered frame for slow client so latency stays low
                 try:
                     q.get_nowait()
                 except asyncio.QueueEmpty:
@@ -85,22 +84,33 @@ class _ServerState:
         self.hub = _ClientHub()
         self.pump_task: asyncio.Task[None] | None = None
         self.latest_tick_json: str | None = None
+        self.control_epoch: int = 1
         self.status: dict[str, Any] = {
+            "control_epoch": 1,
             "controller": "fixed",
+            "active_controller": "fixed_time",
+            "preemption_enabled": False,
+            "preempted_junctions": [],
+            "ambulances": [],
             "scenario": "peak",
             "seed": 0,
             "speed": 1.0,
             "paused": False,
             "sim_time": 0.0,
-            "preempted_junctions": [],
         }
 
 
 _state = _ServerState()
 
 
+def _sanitize_preemption(item: dict[str, Any]) -> tuple[bool, list[dict[str, Any]]]:
+    ctrl_name = str(item.get("controller", _state.status["controller"]))
+    enabled = ctrl_name == "mappo_preempt"
+    preempted = list(item.get("preempted_junctions", [])) if enabled else []
+    return enabled, preempted
+
+
 async def _pump_frames() -> None:
-    """Drain frames/events from the spawned SUMO process without blocking asyncio."""
     try:
         while True:
             sim = _state.sim
@@ -119,10 +129,12 @@ async def _pump_frames() -> None:
                 await asyncio.sleep(0.01)
                 continue
 
-            # Keep non-tick control messages in order, coalesce bursty ticks to latest
             non_ticks: list[dict[str, Any]] = []
             latest_tick: dict[str, Any] | None = None
             for item in batch:
+                item_epoch = int(item.get("control_epoch", _state.control_epoch))
+                if item_epoch < _state.control_epoch:
+                    continue
                 if item.get("type") == "tick":
                     latest_tick = item
                 else:
@@ -131,35 +143,65 @@ async def _pump_frames() -> None:
             for item in non_ticks:
                 msg_type = item.get("type")
                 if msg_type == "reset_done":
+                    ctrl_name = str(item.get("controller", _state.status["controller"]))
+                    enabled = ctrl_name == "mappo_preempt"
                     _state.status["scenario"] = item.get("scenario", _state.status["scenario"])
                     _state.status["seed"] = item.get("seed", _state.status["seed"])
                     _state.status["paused"] = False
                     _state.status["sim_time"] = 0.0
+                    _state.status["preemption_enabled"] = enabled
                     _state.status["preempted_junctions"] = []
+                    _state.status["ambulances"] = []
                 elif msg_type == "status":
-                    for k in ("controller", "scenario", "seed", "speed", "paused", "sim_time", "preempted_junctions"):
+                    enabled, preempted = _sanitize_preemption(item)
+                    item["preemption_enabled"] = enabled
+                    item["preempted_junctions"] = preempted
+                    item["active_controller"] = to_active_controller(str(item.get("controller", _state.status["controller"])))
+                    for k in (
+                        "control_epoch",
+                        "controller",
+                        "active_controller",
+                        "scenario",
+                        "seed",
+                        "speed",
+                        "paused",
+                        "sim_time",
+                        "ambulances",
+                    ):
                         if k in item:
                             _state.status[k] = item[k]
+                    _state.status["preemption_enabled"] = enabled
+                    _state.status["preempted_junctions"] = preempted
                 _state.hub.broadcast(json.dumps(item), is_tick=False)
 
             if latest_tick is not None:
-                _state.status["controller"] = latest_tick["controller"]
+                enabled, preempted = _sanitize_preemption(latest_tick)
+                ctrl_name = str(latest_tick["controller"])
+                active_ctrl = to_active_controller(ctrl_name)
+                _state.status["control_epoch"] = int(latest_tick.get("control_epoch", _state.control_epoch))
+                _state.status["controller"] = ctrl_name
+                _state.status["active_controller"] = active_ctrl
                 _state.status["scenario"] = latest_tick.get("scenario", _state.status["scenario"])
                 _state.status["seed"] = latest_tick.get("seed", _state.status["seed"])
                 _state.status["speed"] = latest_tick.get("speed", _state.status["speed"])
                 _state.status["paused"] = latest_tick.get("paused", _state.status["paused"])
                 _state.status["sim_time"] = latest_tick["t"]
-                _state.status["preempted_junctions"] = latest_tick.get("preempted_junctions", [])
-                # Preserve strict Fixed Contract #5 tick schema + additive Turn T5 fields
+                _state.status["preemption_enabled"] = enabled
+                _state.status["preempted_junctions"] = preempted
+                _state.status["ambulances"] = latest_tick.get("ambulances", [])
                 wire_tick = {
                     "type": "tick",
+                    "control_epoch": _state.status["control_epoch"],
                     "t": latest_tick["t"],
-                    "controller": latest_tick["controller"],
+                    "controller": ctrl_name,
+                    "active_controller": active_ctrl,
+                    "preemption_enabled": enabled,
+                    "preempted_junctions": preempted,
+                    "ambulances": latest_tick.get("ambulances", []),
                     "vehicles": latest_tick["vehicles"],
                     "signals": latest_tick["signals"],
                     "kpis": latest_tick["kpis"],
                     "ambulance_routes": latest_tick.get("ambulance_routes", {}),
-                    "preempted_junctions": latest_tick.get("preempted_junctions", []),
                 }
                 tick_json = json.dumps(wire_tick)
                 _state.latest_tick_json = tick_json
@@ -170,7 +212,6 @@ async def _pump_frames() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Preload network geometry once so GET /network is instant
     get_network_payload()
     sim = SimManager(initial_scenario="peak", initial_seed=0, initial_controller="fixed")
     sim.start()
@@ -219,13 +260,17 @@ async def get_status() -> dict[str, Any]:
         "available_controllers": available_controllers(),
         "scenarios": list(ALL_SCENARIOS),
         "checkpoint_exists": checkpoint_exists(),
+        "control_epoch": _state.status["control_epoch"],
         "controller": _state.status["controller"],
+        "active_controller": _state.status["active_controller"],
+        "preemption_enabled": _state.status["preemption_enabled"],
+        "preempted_junctions": _state.status["preempted_junctions"],
+        "ambulances": _state.status["ambulances"],
         "scenario": _state.status["scenario"],
         "seed": _state.status["seed"],
         "speed": _state.status["speed"],
         "paused": _state.status["paused"],
         "sim_time": _state.status["sim_time"],
-        "preempted_junctions": _state.status["preempted_junctions"],
     }
 
 
@@ -256,6 +301,28 @@ async def websocket_endpoint(websocket: WebSocket) -> None:
             if err is not None or cmd is None:
                 await websocket.send_text(json.dumps(build_error_message(err or "Invalid command.")))
                 continue
+            if cmd["cmd"] == "set_controller":
+                _state.control_epoch += 1
+                new_ctrl = str(cmd["value"])
+                _state.status["control_epoch"] = _state.control_epoch
+                _state.status["controller"] = new_ctrl
+                _state.status["active_controller"] = to_active_controller(new_ctrl)
+                _state.status["preemption_enabled"] = new_ctrl == "mappo_preempt"
+                _state.status["preempted_junctions"] = []
+                _state.latest_tick_json = None
+                cmd["epoch"] = _state.control_epoch
+                if _state.sim is not None:
+                    _state.sim.send_command(cmd)
+                ack = build_controller_ack_message(_state.control_epoch, new_ctrl)
+                _state.hub.broadcast(json.dumps(ack), is_tick=False)
+                continue
+            if cmd["cmd"] == "reset":
+                _state.control_epoch += 1
+                _state.status["control_epoch"] = _state.control_epoch
+                _state.status["preempted_junctions"] = []
+                _state.status["ambulances"] = []
+                _state.latest_tick_json = None
+                cmd["epoch"] = _state.control_epoch
             if _state.sim is not None:
                 _state.sim.send_command(cmd)
     except WebSocketDisconnect:

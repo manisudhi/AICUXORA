@@ -402,6 +402,19 @@ input[type="number"] {
   box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
 }
 
+.badge-preempt.neutral {
+  background: rgba(51, 65, 85, 0.75);
+  color: #cbd5e1;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  box-shadow: none;
+}
+
+.pill-amb.stalled {
+  background: rgba(220, 38, 38, 0.28);
+  border-color: rgba(248, 113, 113, 0.65);
+  color: #fecaca;
+}
+
 .chart-panel {
   pointer-events: auto;
   width: 276px;

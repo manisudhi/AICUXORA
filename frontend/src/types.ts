@@ -7,12 +7,39 @@ export type ControllerName =
   | "mappo"
   | "mappo_preempt";
 
+export type ActiveControllerName =
+  | "fixed_time"
+  | "actuated"
+  | "max_pressure"
+  | "mappo"
+  | "mappo_preempt";
+
 export type VehicleType =
   | "two_wheeler"
   | "auto_rickshaw"
   | "car"
   | "bus"
   | "ambulance";
+
+export interface PreemptedJunctionInfo {
+  junction_id: string;
+  phase_id: number;
+  target_amb_id: string;
+  hold_elapsed_sec: number;
+  reason: string;
+}
+
+export interface AmbulanceTelemetry {
+  id: string;
+  edge_id: string;
+  lane_id: string;
+  speed: number;
+  wait_sec: number;
+  travel_sec: number;
+  is_preempted: boolean;
+  is_stalled: boolean;
+  status: string;
+}
 
 export interface NetworkBounds {
   min_x: number;
@@ -69,13 +96,17 @@ export interface StatusPayload {
   available_controllers: ControllerName[];
   scenarios: string[];
   checkpoint_exists: boolean;
+  control_epoch?: number;
   controller: ControllerName;
+  active_controller?: ActiveControllerName | string;
+  preemption_enabled?: boolean;
+  preempted_junctions?: PreemptedJunctionInfo[] | string[];
+  ambulances?: AmbulanceTelemetry[];
   scenario: string;
   seed: number;
   speed: number;
   paused: boolean;
   sim_time: number;
-  preempted_junctions?: string[];
 }
 
 export interface VehicleState {
@@ -106,28 +137,50 @@ export interface KpiState {
 
 export interface TickMessage {
   type: "tick";
+  control_epoch?: number;
   t: number;
   controller: ControllerName | string;
+  active_controller?: ActiveControllerName | string;
+  preemption_enabled?: boolean;
+  preempted_junctions?: PreemptedJunctionInfo[] | string[];
+  ambulances?: AmbulanceTelemetry[];
   vehicles: VehicleState[];
   signals: Record<string, SignalState>;
   kpis: KpiState;
   ambulance_routes?: Record<string, string[]>;
-  preempted_junctions?: string[];
 }
 
 export interface StatusMessage {
   type: "status";
+  control_epoch?: number;
   controller: ControllerName | string;
+  active_controller?: ActiveControllerName | string;
+  preemption_enabled?: boolean;
+  preempted_junctions?: PreemptedJunctionInfo[] | string[];
+  ambulances?: AmbulanceTelemetry[];
   scenario: string;
   seed: number;
   speed: number;
   paused: boolean;
   sim_time: number;
-  preempted_junctions?: string[];
+}
+
+export interface ControllerAckMessage {
+  type: "controller_ack";
+  control_epoch: number;
+  controller: ControllerName | string;
+  active_controller: ActiveControllerName | string;
+  preemption_enabled: boolean;
+  preempted_junctions: PreemptedJunctionInfo[];
 }
 
 export interface ResetDoneMessage {
   type: "reset_done";
+  control_epoch?: number;
+  controller?: ControllerName | string;
+  active_controller?: ActiveControllerName | string;
+  preemption_enabled?: boolean;
+  preempted_junctions?: PreemptedJunctionInfo[];
   scenario?: string;
   seed?: number;
 }
@@ -140,6 +193,7 @@ export interface ErrorMessage {
 export type ServerMessage =
   | TickMessage
   | StatusMessage
+  | ControllerAckMessage
   | ResetDoneMessage
   | ErrorMessage;
 

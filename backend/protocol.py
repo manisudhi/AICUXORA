@@ -1,5 +1,3 @@
-"""WebSocket protocol definitions and command validation (Fixed Contract #5)."""
-
 from __future__ import annotations
 
 import json
@@ -17,8 +15,30 @@ ALL_CONTROLLERS: tuple[str, ...] = (
 BASELINE_CONTROLLERS: tuple[str, ...] = ("fixed", "actuated", "maxpressure")
 CHECKPOINT_PATH = ROOT / "checkpoints" / "mappo_best.pt"
 
+ACTIVE_CONTROLLER_MAP: dict[str, str] = {
+    "fixed": "fixed_time",
+    "actuated": "actuated",
+    "maxpressure": "max_pressure",
+    "mappo": "mappo",
+    "mappo_preempt": "mappo_preempt",
+}
+
+CONTROLLER_ALIASES: dict[str, str] = {
+    "fixed": "fixed",
+    "fixed_time": "fixed",
+    "actuated": "actuated",
+    "maxpressure": "maxpressure",
+    "max_pressure": "maxpressure",
+    "mappo": "mappo",
+    "mappo_preempt": "mappo_preempt",
+}
+
 MIN_SPEED: float = 0.5
 MAX_SPEED: float = 10.0
+
+
+def to_active_controller(controller_name: str) -> str:
+    return ACTIVE_CONTROLLER_MAP.get(controller_name, controller_name)
 
 
 def checkpoint_exists() -> bool:
@@ -35,15 +55,36 @@ def build_error_message(message: str) -> dict[str, Any]:
     return {"type": "error", "message": str(message)}
 
 
-def build_reset_done_message(scenario: str, seed: int) -> dict[str, Any]:
-    return {"type": "reset_done", "scenario": scenario, "seed": int(seed)}
+def build_controller_ack_message(control_epoch: int, controller: str) -> dict[str, Any]:
+    return {
+        "type": "controller_ack",
+        "control_epoch": int(control_epoch),
+        "controller": controller,
+        "active_controller": to_active_controller(controller),
+        "preemption_enabled": controller == "mappo_preempt",
+        "preempted_junctions": [],
+    }
+
+
+def build_reset_done_message(
+    scenario: str,
+    seed: int,
+    control_epoch: int = 1,
+    controller: str = "fixed",
+) -> dict[str, Any]:
+    return {
+        "type": "reset_done",
+        "scenario": scenario,
+        "seed": int(seed),
+        "control_epoch": int(control_epoch),
+        "controller": controller,
+        "active_controller": to_active_controller(controller),
+        "preemption_enabled": controller == "mappo_preempt",
+        "preempted_junctions": [],
+    }
 
 
 def parse_client_command(raw: str) -> tuple[dict[str, Any] | None, str | None]:
-    """Parse and validate a client WebSocket JSON command.
-
-    Returns ``(command_dict, None)`` on success or ``(None, error_message)``.
-    """
     try:
         data = json.loads(raw)
     except Exception:
@@ -58,11 +99,12 @@ def parse_client_command(raw: str) -> tuple[dict[str, Any] | None, str | None]:
 
     if cmd == "set_controller":
         val = data.get("value")
-        if not isinstance(val, str) or val not in ALL_CONTROLLERS:
+        if not isinstance(val, str) or val not in CONTROLLER_ALIASES:
             return None, f"Unknown controller '{val}'. Expected one of {ALL_CONTROLLERS}."
-        if val in ("mappo", "mappo_preempt") and not checkpoint_exists():
-            return None, f"Controller '{val}' requires checkpoint {CHECKPOINT_PATH.name} (not yet trained)."
-        return {"cmd": "set_controller", "value": val}, None
+        canonical = CONTROLLER_ALIASES[val]
+        if canonical in ("mappo", "mappo_preempt") and not checkpoint_exists():
+            return None, f"Controller '{canonical}' requires checkpoint {CHECKPOINT_PATH.name}."
+        return {"cmd": "set_controller", "value": canonical}, None
 
     if cmd == "spawn_ambulance":
         return {"cmd": "spawn_ambulance"}, None

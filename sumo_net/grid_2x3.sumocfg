@@ -10,6 +10,8 @@
     </time>
     <processing>
         <lateral-resolution value="0.8"/>
+        <time-to-teleport value="-1"/>
+        <collision.action value="warn"/>
         <ignore-route-errors value="false"/>
     </processing>
     <report>

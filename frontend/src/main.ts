@@ -6,9 +6,11 @@ import { buildCityScene, type CityBuildResult } from "./scene/city";
 import { VehicleManager } from "./scene/vehicles";
 import "./style.css";
 import type {
+  AmbulanceTelemetry,
   ControllerName,
   KpiState,
   NetworkPayload,
+  PreemptedJunctionInfo,
   QualityPreset,
   ServerMessage,
   SignalState,
@@ -22,6 +24,16 @@ const PHASE_SHORT_NAMES: Record<number, string> = {
   1: "NS Thru+L",
   2: "EW Right",
   3: "NS Right",
+};
+
+const ACTIVE_TO_UI_CONTROLLER: Record<string, ControllerName> = {
+  fixed: "fixed",
+  fixed_time: "fixed",
+  actuated: "actuated",
+  maxpressure: "maxpressure",
+  max_pressure: "maxpressure",
+  mappo: "mappo",
+  mappo_preempt: "mappo_preempt",
 };
 
 const isViteDev = Boolean(
@@ -100,7 +112,6 @@ function showToast(msg: string): void {
   toastTimer = window.setTimeout(() => toastEl.classList.add("hidden"), 4500);
 }
 
-// Renderer (SRGBColorSpace + NeutralToneMapping, no bloom, balanced late-afternoon shadows)
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
@@ -126,8 +137,8 @@ const camera = new THREE.PerspectiveCamera(
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.maxPolarAngle = Math.PI * 0.47;
-controls.minDistance = 20;
+controls.maxPolarAngle = Math.PI / 2 - 0.05;
+controls.minDistance = 24;
 controls.maxDistance = 1600;
 
 const hemiLight = new THREE.HemisphereLight(0xffe9d4, 0x4b4238, 0.72);
@@ -149,7 +160,6 @@ sunLight.shadow.normalBias = 0.04;
 scene.add(sunLight);
 scene.add(sunLight.target);
 
-// CC0 1K HDRI Sky + PMREM Environment map for realistic vehicle/asphalt reflections
 const pmremGenerator = new THREE.PMREMGenerator(renderer);
 pmremGenerator.compileEquirectangularShader();
 new RGBELoader().load(
@@ -177,14 +187,16 @@ let replayCtrl: JudgeReplayController | null = null;
 let networkCenter = new THREE.Vector3(600, 0, -450);
 let currentQuality: QualityPreset = "medium";
 let currentSpeed = 1.0;
-let currentController: string = "fixed";
+let currentController: ControllerName = "fixed";
+let activeControllerLabel: string = "fixed_time";
+let lastControlEpoch = 0;
+let pendingController: ControllerName | null = null;
+let lastPreemptionEnabled = false;
+let lastPreemptedCount = 0;
 let isPaused = false;
 let followAmbulance = false;
 
 window.setTimeout(() => loadingOverlay.classList.add("hidden"), 6000);
-
-// Active ambulance corridor timer tracking (sim seconds from first appearance)
-const activeAmbFirstSeen = new Map<string, number>();
 
 const junctionCards = new Map<
   string,
@@ -250,56 +262,77 @@ function applyQuality(preset: QualityPreset): void {
   city?.setQuality(preset);
 }
 
-function updateControllerUi(activeCtrl: ControllerName | string): void {
-  currentController = activeCtrl;
+function normalizeUiController(rawCtrl: string | undefined): ControllerName {
+  if (!rawCtrl) return currentController;
+  return ACTIVE_TO_UI_CONTROLLER[rawCtrl] ?? "fixed";
+}
+
+function updateControllerUi(rawCtrl: string): void {
+  const mapped = normalizeUiController(rawCtrl);
+  currentController = mapped;
   document.querySelectorAll<HTMLButtonElement>(".c-btn").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.ctrl === activeCtrl);
+    btn.classList.toggle("active", btn.dataset.ctrl === mapped);
   });
 }
 
-function updatePreemptionBanner(preempted: string[] = []): void {
-  if (currentController !== "mappo_preempt" && preempted.length === 0) {
-    preemptBanner.classList.add("hidden");
-    preemptBanner.classList.remove("active");
-    return;
-  }
-  preemptBanner.classList.remove("hidden");
-  if (preempted.length > 0) {
-    preemptBanner.textContent = `Rule-based preemption ACTIVE: ${preempted.join(", ")}`;
-    preemptBanner.classList.add("active");
-  } else {
-    preemptBanner.textContent = "Rule-based preemption STANDBY";
-    preemptBanner.classList.remove("active");
-  }
+function extractJunctionIds(
+  preempted: Array<PreemptedJunctionInfo | string> = []
+): string[] {
+  return preempted.map((item) =>
+    typeof item === "string" ? item : item.junction_id
+  );
 }
 
-function updateCorridorTimer(
-  simTime: number,
-  vehicles: Array<{ id: string; type: string }>
+function updatePreemptionBanner(
+  preemptionEnabled: boolean,
+  preempted: Array<PreemptedJunctionInfo | string> = [],
+  ambulances: AmbulanceTelemetry[] = []
 ): void {
-  const activeIds = new Set<string>();
-  for (const v of vehicles) {
-    if (v.type === "ambulance") {
-      activeIds.add(v.id);
-      if (!activeAmbFirstSeen.has(v.id)) {
-        activeAmbFirstSeen.set(v.id, simTime);
-      }
-    }
-  }
-  for (const vid of Array.from(activeAmbFirstSeen.keys())) {
-    if (!activeIds.has(vid)) {
-      activeAmbFirstSeen.delete(vid);
-    }
-  }
-  if (activeAmbFirstSeen.size === 0) {
-    corridorPill.classList.add("hidden");
+  lastPreemptionEnabled = preemptionEnabled;
+  const jids = extractJunctionIds(preempted);
+  lastPreemptedCount = preemptionEnabled ? jids.length : 0;
+
+  if (preemptionEnabled && jids.length > 0) {
+    preemptBanner.textContent = `Rule-based preemption ACTIVE: ${jids.join(", ")}`;
+    preemptBanner.classList.remove("hidden", "neutral");
+    preemptBanner.classList.add("active");
     return;
   }
-  let maxElapsed = 0.0;
-  for (const startT of activeAmbFirstSeen.values()) {
-    maxElapsed = Math.max(maxElapsed, Math.max(0.0, simTime - startT));
+  if (preemptionEnabled) {
+    preemptBanner.textContent = "Rule-based preemption STANDBY";
+    preemptBanner.classList.remove("hidden", "active", "neutral");
+    return;
   }
-  ambCorridorVal.textContent = maxElapsed.toFixed(1);
+  if (ambulances.length > 0) {
+    preemptBanner.textContent = "No Preemption";
+    preemptBanner.classList.remove("hidden", "active");
+    preemptBanner.classList.add("neutral");
+    return;
+  }
+  preemptBanner.classList.add("hidden");
+  preemptBanner.classList.remove("active", "neutral");
+}
+
+function updateAmbulanceTelemetryUi(ambulances: AmbulanceTelemetry[] = []): void {
+  if (ambulances.length === 0) {
+    corridorPill.classList.add("hidden");
+    corridorPill.classList.remove("stalled");
+    return;
+  }
+  let totalTravel = 0.0;
+  let maxTravel = 0.0;
+  const stalledIds: string[] = [];
+  for (const amb of ambulances) {
+    const trv = Number(amb.travel_sec ?? 0.0);
+    totalTravel += trv;
+    if (trv > maxTravel) maxTravel = trv;
+    if (amb.is_stalled) stalledIds.push(amb.id);
+  }
+  const avgTravel = totalTravel / ambulances.length;
+  const stalledText =
+    stalledIds.length > 0 ? ` · STALLED(${stalledIds.length})` : "";
+  ambCorridorVal.textContent = `${ambulances.length} · Avg ${avgTravel.toFixed(1)}s / Max ${maxTravel.toFixed(1)}s${stalledText}`;
+  corridorPill.classList.toggle("stalled", stalledIds.length > 0);
   corridorPill.classList.remove("hidden");
 }
 
@@ -353,17 +386,75 @@ function setConnectionUi(state: ConnectionState): void {
   }
 }
 
+function handleAuthoritativeController(
+  msgEpoch: number | undefined,
+  rawController: string | undefined,
+  rawActiveController: string | undefined,
+  preemptionEnabled: boolean,
+  preempted: Array<PreemptedJunctionInfo | string>,
+  ambulances: AmbulanceTelemetry[]
+): boolean {
+  const epoch = msgEpoch ?? lastControlEpoch;
+  if (epoch < lastControlEpoch) {
+    return false;
+  }
+  lastControlEpoch = epoch;
+
+  const targetUi = normalizeUiController(rawActiveController ?? rawController);
+  if (pendingController !== null) {
+    if (targetUi === pendingController && epoch > 0) {
+      pendingController = null;
+    } else {
+      return false;
+    }
+  }
+
+  activeControllerLabel = String(rawActiveController ?? rawController ?? targetUi);
+  updateControllerUi(targetUi);
+  updatePreemptionBanner(preemptionEnabled, preempted, ambulances);
+  return true;
+}
+
 const wsClient = new SimWsClient({
   onConnectionChange: setConnectionUi,
   onMessage: (msg: ServerMessage) => {
+    if (msg.type === "controller_ack") {
+      if (msg.control_epoch < lastControlEpoch) return;
+      lastControlEpoch = msg.control_epoch;
+      pendingController = null;
+      activeControllerLabel = String(msg.active_controller ?? msg.controller);
+      updateControllerUi(activeControllerLabel);
+      updatePreemptionBanner(
+        Boolean(msg.preemption_enabled),
+        msg.preempted_junctions ?? [],
+        []
+      );
+      city?.updateAmbulanceRoutes({}, false);
+      return;
+    }
+
     if (msg.type === "tick") {
+      const ambulances = msg.ambulances ?? [];
+      const preempted = msg.preempted_junctions ?? [];
+      const preemptionEnabled = Boolean(msg.preemption_enabled);
+      const accepted = handleAuthoritativeController(
+        msg.control_epoch,
+        String(msg.controller),
+        msg.active_controller ? String(msg.active_controller) : undefined,
+        preemptionEnabled,
+        preempted,
+        ambulances
+      );
+      if (!accepted) return;
+
       simTimeEl.textContent = msg.t.toFixed(1);
-      updateControllerUi(msg.controller);
-      updatePreemptionBanner(msg.preempted_junctions ?? []);
-      updateCorridorTimer(msg.t, msg.vehicles);
+      updateAmbulanceTelemetryUi(ambulances);
       vehicleManager.pushTick(msg.t, msg.vehicles);
       city?.updateSignals(msg.signals);
-      city?.updateAmbulanceRoutes(msg.ambulance_routes ?? {});
+      city?.updateAmbulanceRoutes(
+        msg.ambulance_routes ?? {},
+        preemptionEnabled && preempted.length > 0
+      );
       updateSignalCards(msg.signals);
       updateKpis(msg.kpis);
       kpiChart.push(
@@ -373,24 +464,43 @@ const wsClient = new SimWsClient({
         Number(msg.kpis.queue ?? 0)
       );
     } else if (msg.type === "status") {
-      updateControllerUi(msg.controller);
-      updatePreemptionBanner(msg.preempted_junctions ?? []);
+      const ambulances = msg.ambulances ?? [];
+      const preempted = msg.preempted_junctions ?? [];
+      const preemptionEnabled = Boolean(msg.preemption_enabled);
+      const accepted = handleAuthoritativeController(
+        msg.control_epoch,
+        String(msg.controller),
+        msg.active_controller ? String(msg.active_controller) : undefined,
+        preemptionEnabled,
+        preempted,
+        ambulances
+      );
+      if (!accepted) return;
+
+      updateAmbulanceTelemetryUi(ambulances);
       updatePauseUi(msg.paused);
       updateSpeedUi(msg.speed);
       scenarioSelect.value = msg.scenario;
       seedInput.value = String(msg.seed);
     } else if (msg.type === "reset_done") {
+      if (msg.control_epoch !== undefined && msg.control_epoch < lastControlEpoch) {
+        return;
+      }
+      if (msg.control_epoch !== undefined) {
+        lastControlEpoch = msg.control_epoch;
+      }
       vehicleManager.clear();
-      activeAmbFirstSeen.clear();
       corridorPill.classList.add("hidden");
-      updatePreemptionBanner([]);
-      city?.updateAmbulanceRoutes({});
+      corridorPill.classList.remove("stalled");
+      updatePreemptionBanner(Boolean(msg.preemption_enabled), [], []);
+      city?.updateAmbulanceRoutes({}, false);
       kpiChart.clear();
       updatePauseUi(false);
       simTimeEl.textContent = "0.0";
       if (msg.scenario) scenarioSelect.value = msg.scenario;
       if (msg.seed !== undefined) seedInput.value = String(msg.seed);
     } else if (msg.type === "error") {
+      pendingController = null;
       showToast(msg.message);
     }
   },
@@ -426,8 +536,18 @@ async function bootstrap(): Promise<void> {
     const c = btn.dataset.ctrl as ControllerName;
     btn.disabled = !status.available_controllers.includes(c);
   });
-  updateControllerUi(status.controller);
-  updatePreemptionBanner(status.preempted_junctions ?? []);
+
+  if (status.control_epoch !== undefined) {
+    lastControlEpoch = status.control_epoch;
+  }
+  activeControllerLabel = String(status.active_controller ?? status.controller);
+  updateControllerUi(activeControllerLabel);
+  updatePreemptionBanner(
+    Boolean(status.preemption_enabled),
+    status.preempted_junctions ?? [],
+    status.ambulances ?? []
+  );
+  updateAmbulanceTelemetryUi(status.ambulances ?? []);
   updatePauseUi(status.paused);
   updateSpeedUi(status.speed);
   scenarioSelect.value = status.scenario;
@@ -436,7 +556,6 @@ async function bootstrap(): Promise<void> {
   wsClient.connect();
 }
 
-// Wire HUD events
 document.querySelectorAll<HTMLButtonElement>(".q-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const q = btn.dataset.quality as QualityPreset;
@@ -446,8 +565,10 @@ document.querySelectorAll<HTMLButtonElement>(".q-btn").forEach((btn) => {
 
 document.querySelectorAll<HTMLButtonElement>(".c-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
-    const ctrl = btn.dataset.ctrl;
+    const ctrl = btn.dataset.ctrl as ControllerName | undefined;
     if (ctrl && !btn.disabled) {
+      pendingController = ctrl;
+      updateControllerUi(ctrl);
       wsClient.send({ cmd: "set_controller", value: ctrl });
     }
   });
@@ -546,8 +667,9 @@ function animate(): void {
   }
 
   controls.update();
+  controls.target.y = Math.max(0.5, controls.target.y);
+  camera.position.y = Math.max(3.5, camera.position.y);
 
-  // Keep directional sun shadows centered cleanly around camera target
   sunLight.target.position.set(
     Math.round(controls.target.x / 4) * 4,
     0,
@@ -584,8 +706,8 @@ animate();
   ) => {
     followAmbulance = false;
     btnFollowAmb.classList.remove("active");
-    camera.position.set(px, py, pz);
-    controls.target.set(tx, ty, tz);
+    camera.position.set(px, Math.max(3.5, py), pz);
+    controls.target.set(tx, Math.max(0.5, ty), tz);
     controls.update();
     renderer.render(scene, camera);
   },
@@ -595,6 +717,10 @@ animate();
     triangles: renderer.info.render.triangles,
     quality: currentQuality,
     simTime: simTimeEl.textContent,
+    controlEpoch: lastControlEpoch,
+    activeController: activeControllerLabel,
+    preemptionEnabled: lastPreemptionEnabled,
+    preemptedCount: lastPreemptedCount,
     vehicleGlbStatus: vehicleManager.getGlbLoadStatus(),
   }),
   setQuality: (q: QualityPreset) => applyQuality(q),

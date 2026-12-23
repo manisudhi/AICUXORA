@@ -162,15 +162,14 @@ export function buildIndianStreetLife(
     return false;
   };
 
-  // Modular geometry buckets
   const facadeGeoms: THREE.BufferGeometry[] = [];
-  const trimGeoms: THREE.BufferGeometry[] = []; // balconies, shutters, grilles, tank, antennae, compound walls
+  const windowGeoms: THREE.BufferGeometry[] = [];
+  const trimGeoms: THREE.BufferGeometry[] = [];
   const awningGeoms: THREE.BufferGeometry[] = [];
   const signboardGeoms: THREE.BufferGeometry[] = [];
   const wirePositions: number[] = [];
   const pedestrianGeoms: THREE.BufferGeometry[] = [];
 
-  // Instanced GLB transform lists
   const treeBanyanPts: PlacementTransform[] = [];
   const treeNeemPts: PlacementTransform[] = [];
   const treePalmPts: PlacementTransform[] = [];
@@ -184,18 +183,108 @@ export function buildIndianStreetLife(
   const apartmentPts: PlacementTransform[] = [];
   const parkedBikePts: PlacementTransform[] = [];
 
-  // Bright sunlit Indian plaster & wall palette (never identical consecutive neighbours)
   const facadePalette = [
-    0xf2dfc2, // sunlit sandstone cream
-    0xf0b284, // warm terracotta ochre
-    0x9dd4cd, // Jaipur pastel mint-teal
-    0xf0b8b3, // dusty rose pink
-    0xf4f0e8, // chalk limestone white
-    0xb4cde8, // pale Jodhpur blue
-    0xebd79b, // mustard cream
+    0xcbb79f,
+    0xd8d0c1,
+    0xb87e66,
+    0x9aa3ad,
+    0x9cad9e,
+    0xc7c1b5,
+    0xc8a77b,
   ];
-  const awningPalette = [0x1d4ed8, 0xc2410c, 0x047857, 0xb91c1c, 0xd97706];
+  const awningPalette = [0x1e40af, 0x9a3412, 0x065f46, 0x991b1b, 0x92400e];
   const shirtPalette = [0xe11d48, 0x2563eb, 0xf59e0b, 0x059669, 0xf8fafc, 0x7c3aed];
+
+  const addDetailedBuildingMass = (
+    bx: number,
+    bz: number,
+    bw: number,
+    bd: number,
+    floors: number,
+    rotY: number,
+    bodyCol: number
+  ) => {
+    const floorH = 3.2;
+    const bh = floors * floorH;
+
+    addColoredBox(
+      trimGeoms,
+      bw + 0.3,
+      0.75,
+      bd + 0.3,
+      bx,
+      0.375,
+      bz,
+      rotY,
+      0x646a73
+    );
+
+    addColoredBox(
+      facadeGeoms,
+      bw,
+      bh,
+      bd,
+      bx,
+      bh * 0.5,
+      bz,
+      rotY,
+      bodyCol,
+      [Math.max(1, Math.round(bw / 6)), Math.max(1, Math.round(bh / 6))]
+    );
+
+    const bandStep = floors > 6 ? 2 : 1;
+    for (let fl = 1; fl < floors; fl += bandStep) {
+      const fy = fl * floorH;
+      addColoredBox(
+        trimGeoms,
+        bw + 0.34,
+        0.22,
+        bd + 0.34,
+        bx,
+        fy,
+        bz,
+        rotY,
+        0x78736a
+      );
+      addColoredBox(
+        windowGeoms,
+        bw + 0.08,
+        1.05,
+        bd - 1.1,
+        bx,
+        fy + floorH * 0.48,
+        bz,
+        rotY,
+        0x1e293b
+      );
+      addColoredBox(
+        windowGeoms,
+        bw - 1.1,
+        1.05,
+        bd + 0.08,
+        bx,
+        fy + floorH * 0.48,
+        bz,
+        rotY,
+        0x273549
+      );
+    }
+
+    const parapetH = 0.65;
+    const parapetT = 0.38;
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const placeLocal = (lx: number, ly: number, lz: number, pw: number, ph: number, pd: number, col: number) => {
+      const wx = bx + lx * cosR + lz * sinR;
+      const wz = bz - lx * sinR + lz * cosR;
+      addColoredBox(trimGeoms, pw, ph, pd, wx, ly, wz, rotY, col);
+    };
+    placeLocal(0, bh + parapetH * 0.5, bd * 0.5 - parapetT * 0.5, bw, parapetH, parapetT, 0x8c877e);
+    placeLocal(0, bh + parapetH * 0.5, -bd * 0.5 + parapetT * 0.5, bw, parapetH, parapetT, 0x8c877e);
+    placeLocal(bw * 0.5 - parapetT * 0.5, bh + parapetH * 0.5, 0, parapetT, parapetH, bd - parapetT * 2, 0x8c877e);
+    placeLocal(-bw * 0.5 + parapetT * 0.5, bh + parapetH * 0.5, 0, parapetT, parapetH, bd - parapetT * 2, 0x8c877e);
+    placeLocal(bw * 0.14, bh + 0.9, -bd * 0.14, Math.min(3.4, bw * 0.3), 1.8, Math.min(3.0, bd * 0.3), 0x6b7280);
+  };
 
   let lastPaletteIdx = -1;
   const placedBuildings: Array<{ x: number; z: number; r: number }> = [];
@@ -315,21 +404,8 @@ export function buildIndianStreetLife(
       lastPaletteIdx = pIdx;
       const bodyCol = facadePalette[pIdx];
 
-      // Main building mass (UV-mapped for plaster PBR)
-      addColoredBox(
-        facadeGeoms,
-        bw,
-        bh,
-        bd,
-        bx,
-        bh * 0.5,
-        bz,
-        rotY,
-        bodyCol,
-        [Math.max(1, Math.round(bw / 6)), Math.max(1, Math.round(bh / 6))]
-      );
+      addDetailedBuildingMass(bx, bz, bw, bd, floors, rotY, bodyCol);
 
-      // Ground-floor corrugated shutter strip + shop awning + regional signboard
       const frontDist = bd * 0.5 + 0.08;
       if (floors <= 6) {
         addColoredBox(
@@ -367,7 +443,6 @@ export function buildIndianStreetLife(
         );
       }
 
-      // Upper-floor balconies & window grille bands
       for (let fl = 1; fl < Math.min(floors, 6); fl++) {
         const fy = fl * 3.2 + 1.1;
         addColoredBox(
@@ -383,17 +458,16 @@ export function buildIndianStreetLife(
         );
       }
 
-      // Rooftop parapet, overhead water tank & dish antenna
       addColoredBox(
         trimGeoms,
-        1.5,
-        1.7,
-        1.5,
-        bx + pt.ux * (bw * 0.2),
-        bh + 0.85,
-        bz + pt.uz * (bw * 0.2),
+        1.1,
+        1.2,
+        1.1,
+        bx - pt.ux * (bw * 0.2),
+        bh + 0.6,
+        bz - pt.uz * (bw * 0.2),
         rotY,
-        rng() > 0.4 ? 0x0284c7 : 0x1e293b // Sintex blue/black water tank
+        0x475569
       );
       if (rng() < 0.75) {
         addColoredBox(
@@ -405,7 +479,7 @@ export function buildIndianStreetLife(
           bh + 0.65,
           bz - pt.uz * (bw * 0.22),
           rotY + 0.6,
-          0xe2e8f0
+          0xcbd5e1
         );
       }
       // Rooftop clothesline posts
@@ -443,24 +517,11 @@ export function buildIndianStreetLife(
       placedBuildings.push({ x: ix, z: iz, r: clearR * 0.85 });
 
       const floors = rng() < 0.12 ? 7 + Math.floor(rng() * 4) : 2 + Math.floor(rng() * 5);
-      const bh = floors * 3.1;
       let pIdx = Math.floor(rng() * facadePalette.length);
       if (pIdx === lastPaletteIdx) pIdx = (pIdx + 1) % facadePalette.length;
       lastPaletteIdx = pIdx;
       const rotY = Math.floor(rng() * 4) * (Math.PI * 0.5);
-      addColoredBox(
-        facadeGeoms,
-        bw,
-        bh,
-        bd,
-        ix,
-        bh * 0.5,
-        iz,
-        rotY,
-        facadePalette[pIdx],
-        [2, Math.max(1, Math.round(bh / 6))]
-      );
-      addColoredBox(trimGeoms, 1.4, 1.6, 1.4, ix, bh + 0.8, iz, rotY, 0x0284c7);
+      addDetailedBuildingMass(ix, iz, bw, bd, floors, rotY, facadePalette[pIdx]);
       if (rng() < 0.5) {
         const tx = ix + (rng() > 0.5 ? 1 : -1) * (bw * 0.5 + 4.0);
         if (isOffRoad(tx, iz, 4.0)) {
@@ -637,6 +698,14 @@ export function buildIndianStreetLife(
     buildingsGroup,
     true,
     true
+  );
+
+  mergeAndAdd(
+    windowGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.22, metalness: 0.45 })),
+    buildingsGroup,
+    false,
+    false
   );
 
   mergeAndAdd(

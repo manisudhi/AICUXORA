@@ -12,10 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.sumo_setup import ensure_sumo_tools_on_path  # noqa: E402
+from scripts.sumo_setup import ensure_sumo_tools_on_path
 
 ensure_sumo_tools_on_path()
-import sumolib  # type: ignore  # noqa: E402
+import sumolib
 
 NET_PATH = ROOT / "sumo_net" / "grid_2x3.net.xml"
 DEMAND_DIR = ROOT / "sumo_net" / "demand"
@@ -32,8 +32,6 @@ SCENARIOS = (
     "ambulance_frequent",
 )
 
-# Realistic Indian mixed-traffic vehicle parameters with SL2015 sublane settings.
-# bluelight device is explicitly disabled on emergency vehicles.
 VTYPES = [
     {
         "id": "two_wheeler",
@@ -47,9 +45,11 @@ VTYPES = [
         "maxSpeed": "13.89",
         "sigma": "0.5",
         "laneChangeModel": "SL2015",
-        "latAlignment": "arbitrary",
+        "latAlignment": "nice",
         "minGapLat": "0.3",
         "maxSpeedLat": "1.5",
+        "lcSublane": "1.3",
+        "lcCooperative": "0.8",
         "color": "0.2,0.8,0.9",
         "passengers": "1.2",
     },
@@ -65,9 +65,11 @@ VTYPES = [
         "maxSpeed": "11.11",
         "sigma": "0.5",
         "laneChangeModel": "SL2015",
-        "latAlignment": "arbitrary",
+        "latAlignment": "nice",
         "minGapLat": "0.4",
         "maxSpeedLat": "1.2",
+        "lcSublane": "1.1",
+        "lcCooperative": "0.9",
         "color": "1.0,0.85,0.0",
         "passengers": "2.5",
     },
@@ -83,9 +85,11 @@ VTYPES = [
         "maxSpeed": "13.89",
         "sigma": "0.4",
         "laneChangeModel": "SL2015",
-        "latAlignment": "arbitrary",
-        "minGapLat": "0.5",
+        "latAlignment": "center",
+        "minGapLat": "0.45",
         "maxSpeedLat": "1.0",
+        "lcSublane": "1.0",
+        "lcCooperative": "1.0",
         "color": "0.2,0.5,0.95",
         "passengers": "2.0",
     },
@@ -101,9 +105,12 @@ VTYPES = [
         "maxSpeed": "11.11",
         "sigma": "0.4",
         "laneChangeModel": "SL2015",
-        "latAlignment": "arbitrary",
-        "minGapLat": "0.6",
+        "latAlignment": "center",
+        "minGapLat": "0.55",
         "maxSpeedLat": "0.7",
+        "lcSublane": "0.4",
+        "lcCooperative": "0.8",
+        "lcKeepRight": "0.8",
         "color": "0.9,0.4,0.1",
         "passengers": "40",
     },
@@ -119,16 +126,17 @@ VTYPES = [
         "maxSpeed": "16.67",
         "sigma": "0.3",
         "laneChangeModel": "SL2015",
-        "latAlignment": "arbitrary",
-        "minGapLat": "0.4",
-        "maxSpeedLat": "1.4",
+        "latAlignment": "center",
+        "minGapLat": "0.35",
+        "maxSpeedLat": "1.6",
+        "lcSublane": "1.8",
+        "lcCooperative": "1.0",
         "color": "1.0,0.1,0.1",
         "passengers": "1.0",
         "bluelight": "false",
     },
 ]
 
-# Scenario configs: total arrival rate (veh/hour) and vehicle-type weights
 SCENARIO_SPECS = {
     "cars_light": {
         "veh_per_hour": 900,
@@ -224,7 +232,6 @@ EXIT_EDGES = [
     "J6_to_S6",
 ]
 
-# Corridor O-D pairs crossing multiple junctions (used heavily for ambulances & rush)
 LONG_CORRIDORS = [
     ("W1_to_J1", "J3_to_E3"),
     ("E3_to_J3", "J1_to_W1"),
@@ -240,7 +247,6 @@ LONG_CORRIDORS = [
     ("S6_to_J6", "J3_to_N3"),
 ]
 
-# Asymmetric rush biases: heavy W->E and N->S inbound/corridor traffic
 RUSH_ENTRY_WEIGHTS = {
     "W1_to_J1": 2.8,
     "W4_to_J4": 2.4,
@@ -307,6 +313,8 @@ def write_sumocfg(out_path: Path, net_rel: str, route_rel: str, end_sec: int = D
     </time>
     <processing>
         <lateral-resolution value="0.8"/>
+        <time-to-teleport value="-1"/>
+        <collision.action value="warn"/>
         <ignore-route-errors value="false"/>
     </processing>
     <report>
@@ -332,13 +340,11 @@ def generate_route_file(
     rng = random.Random(f"{scenario}:{seed}")
     rate_per_sec = spec["veh_per_hour"] / 3600.0
 
-    # Generate Poisson-process departure times across [0, duration_sec)
     depart_times: list[float] = []
     t = 0.5
     while t < duration_sec - 1.0:
         depart_times.append(round(t, 2))
         t += rng.expovariate(rate_per_sec)
-        # Prevent identical timestamps on the exact same millisecond
         if depart_times and t <= depart_times[-1] + 0.05:
             t = depart_times[-1] + 0.05
 
@@ -346,7 +352,6 @@ def generate_route_file(
     vtype_probs = list(spec["weights"].values())
     types_seq = rng.choices(vtype_names, weights=vtype_probs, k=len(depart_times))
 
-    # Guarantee all 5 vehicle types appear within the first 600s of every scenario
     early_indices = [i for i, dt in enumerate(depart_times) if dt < 550.0]
     if len(early_indices) >= len(VTYPES):
         present_early = {types_seq[i] for i in early_indices}
@@ -425,7 +430,6 @@ def generate_all() -> Path:
                     "total": sum(counts.values()),
                 }
 
-    # Write a default sumocfg pointing to train/mixed_seed0
     write_sumocfg(
         ROOT / "sumo_net" / "grid_2x3.sumocfg",
         net_rel="grid_2x3.net.xml",

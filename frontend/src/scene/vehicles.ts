@@ -72,13 +72,13 @@ const NOMINAL_LENGTH: Record<VehicleType, number> = {
 };
 
 const CAR_PAINT_PALETTE = [
-  0xffffff, // neutral (keeps native paint)
-  0xe2e8f0, // cool silver
-  0xfef3c7, // champagne cream
-  0xdbeafe, // sky ice
-  0xfecaca, // warm coral tint
-  0xd1fae5, // mint pastel
-  0xfde68a, // sunlit gold
+  0xffffff,
+  0xe2e8f0,
+  0xfef3c7,
+  0xdbeafe,
+  0xfecaca,
+  0xd1fae5,
+  0xfde68a,
 ];
 
 const RIDER_JACKET_PALETTE = [
@@ -199,10 +199,9 @@ function buildProceduralVehicleGeometry(vtype: VehicleType): THREE.BufferGeometr
   return merged;
 }
 
-/** Build a stylized scooter rider part (torso + arms + helmet) facing +Z in meters. */
 function buildScooterRiderParts(): ExtractedMeshPart[] {
   const jacketParts: THREE.BufferGeometry[] = [];
-  addColoredBox(jacketParts, 0.42, 0.56, 0.32, 0, 1.06, -0.14, 0xffffff, 0.14); // tinted per instance
+  addColoredBox(jacketParts, 0.42, 0.56, 0.32, 0, 1.06, -0.14, 0xffffff, 0.14);
   addColoredBox(jacketParts, 0.11, 0.12, 0.42, -0.22, 1.12, 0.08, 0xffffff, -0.25);
   addColoredBox(jacketParts, 0.11, 0.12, 0.42, 0.22, 1.12, 0.08, 0xffffff, -0.25);
   const jacketGeom = mergeGeometries(jacketParts, false);
@@ -262,7 +261,6 @@ function parseVehicle(v: VehicleState): ParsedVehiclePose {
   const angleRad = (v.angle * Math.PI) / 180.0;
   const len = v.length > 0.1 ? v.length : NOMINAL_LENGTH[vtype];
   const dims = MODEL_SPECS[modelKey].dims;
-  // SUMO reports front bumper (x, y); transform to vehicle center in Three.js
   const x3 = v.x - Math.sin(angleRad) * (len * 0.5);
   const z3 = -v.y + Math.cos(angleRad) * (len * 0.5);
   const rotY = Math.PI - angleRad;
@@ -304,8 +302,7 @@ export class VehicleManager {
   private readonly tmpColor = new THREE.Color();
 
   private readonly ambFxGroup = new THREE.Group();
-  private readonly ambRings: THREE.Mesh[] = [];
-  private readonly ambBeacons: THREE.Mesh[] = [];
+  private readonly ambFxByVid = new Map<string, { ring: THREE.Mesh; beacon: THREE.Mesh }>();
   private readonly ambRingGeom: THREE.RingGeometry;
   private readonly ambBeaconGeom: THREE.SphereGeometry;
   private readonly ambRingMat: THREE.MeshBasicMaterial;
@@ -337,7 +334,6 @@ export class VehicleManager {
     }
     this.fallbackMeshes = meshesPartial;
 
-    // Soft contact shadows under all vehicles
     const shadowGeom = new THREE.PlaneGeometry(1, 1);
     shadowGeom.rotateX(-Math.PI / 2);
     const shadowTex = createContactShadowTexture();
@@ -352,7 +348,6 @@ export class VehicleManager {
     this.shadowMesh.frustumCulled = false;
     this.root.add(this.shadowMesh);
 
-    // Emissive brake light pods
     const brakeGeom = new THREE.BoxGeometry(0.24, 0.12, 0.08);
     const brakeMat = new THREE.MeshBasicMaterial({ color: 0xff2b2b });
     this.extraDisposables.push(brakeGeom, brakeMat);
@@ -361,7 +356,6 @@ export class VehicleManager {
     this.brakeLightMesh.frustumCulled = false;
     this.root.add(this.brakeLightMesh);
 
-    // Flashing ambulance lightbar pods
     const podGeom = new THREE.BoxGeometry(0.36, 0.16, 0.24);
     this.ambRedMat = new THREE.MeshBasicMaterial({ color: 0xff2020 });
     this.ambBlueMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
@@ -374,14 +368,13 @@ export class VehicleManager {
     this.ambBluePodMesh.frustumCulled = false;
     this.root.add(this.ambRedPodMesh, this.ambBluePodMesh);
 
-    // Ambulance highlight pool: glowing cyan ground ring + roof beacon
     this.ambRingGeom = new THREE.RingGeometry(2.8, 3.9, 32);
     this.ambRingGeom.rotateX(-Math.PI / 2);
     this.ambBeaconGeom = new THREE.SphereGeometry(0.52, 12, 10);
     this.ambRingMat = new THREE.MeshBasicMaterial({
       color: 0x22d3ee,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -390,19 +383,6 @@ export class VehicleManager {
       transparent: true,
       opacity: 0.92,
     });
-    for (let i = 0; i < MAX_AMBULANCE_FX; i++) {
-      const ring = new THREE.Mesh(this.ambRingGeom, this.ambRingMat);
-      ring.visible = false;
-      ring.position.y = 0.06;
-      this.ambFxGroup.add(ring);
-      this.ambRings.push(ring);
-
-      const beacon = new THREE.Mesh(this.ambBeaconGeom, this.ambBeaconMat);
-      beacon.visible = false;
-      beacon.position.y = 3.1;
-      this.ambFxGroup.add(beacon);
-      this.ambBeacons.push(beacon);
-    }
     this.root.add(this.ambFxGroup);
 
     this.loadGlbAssets();
@@ -426,8 +406,6 @@ export class VehicleManager {
           const instList: Array<{ mesh: THREE.InstancedMesh; tintable: boolean }> = [];
           parts.forEach((part, partIdx) => {
             this.extraDisposables.push(part.geometry, part.material);
-            // For two_wheeler: only tint attached rider jacket (partIdx === 1 of rider, i.e. parts.length - 2)
-            // For cars: tint body material subtly; keep bus/auto/ambulance native colors
             const tintable = isCar || (key === "two_wheeler" && partIdx === parts.length - 2);
             const im = new THREE.InstancedMesh(part.geometry, part.material, MAX_INSTANCES);
             im.count = 0;
@@ -504,10 +482,10 @@ export class VehicleManager {
     this.brakeLightMesh.count = 0;
     this.ambRedPodMesh.count = 0;
     this.ambBluePodMesh.count = 0;
-    for (let i = 0; i < MAX_AMBULANCE_FX; i++) {
-      this.ambRings[i].visible = false;
-      this.ambBeacons[i].visible = false;
+    for (const fx of this.ambFxByVid.values()) {
+      this.ambFxGroup.remove(fx.ring, fx.beacon);
     }
+    this.ambFxByVid.clear();
   }
 
   update(speed: number, paused: boolean): void {
@@ -593,7 +571,6 @@ export class VehicleManager {
         }
       }
 
-      // Soft contact shadow under vehicle
       if (shadowIdx < MAX_TOTAL_VEHICLES) {
         this.dummy.position.set(x3, 0.025, z3);
         this.dummy.rotation.set(0.0, rotY, 0.0);
@@ -602,7 +579,6 @@ export class VehicleManager {
         this.shadowMesh.setMatrixAt(shadowIdx++, this.dummy.matrix);
       }
 
-      // Brake lights when stopped/slowing (< 1.8 m/s)
       const spd = this.speedByVid.get(vid) ?? 0.0;
       if (spd < 1.8 && brakeIdx + 1 < MAX_TOTAL_VEHICLES * 2) {
         const backZ = -curr.len * 0.48;
@@ -621,21 +597,25 @@ export class VehicleManager {
         }
       }
 
-      // Ambulance FX: flashing lightbar pods + cyan ring + roof beacon
       if (curr.type === "ambulance") {
         if (firstAmbPos === null) {
           firstAmbPos = new THREE.Vector3(x3, 0.0, z3);
         }
+        let fx = this.ambFxByVid.get(vid);
+        if (!fx) {
+          const ring = new THREE.Mesh(this.ambRingGeom, this.ambRingMat);
+          const beacon = new THREE.Mesh(this.ambBeaconGeom, this.ambBeaconMat);
+          this.ambFxGroup.add(ring, beacon);
+          fx = { ring, beacon };
+          this.ambFxByVid.set(vid, fx);
+        }
+        fx.ring.visible = true;
+        fx.ring.position.set(x3, 0.06, z3);
+        fx.ring.scale.set(pulse, pulse, 1.0);
+        fx.beacon.visible = true;
+        fx.beacon.position.set(x3, 3.25 + 0.2 * Math.sin(now * 0.008), z3);
+
         if (ambFxCount < MAX_AMBULANCE_FX) {
-          const ring = this.ambRings[ambFxCount];
-          ring.visible = true;
-          ring.position.set(x3, 0.06, z3);
-          ring.scale.set(pulse, pulse, 1.0);
-
-          const beacon = this.ambBeacons[ambFxCount];
-          beacon.visible = true;
-          beacon.position.set(x3, 3.25 + 0.2 * Math.sin(now * 0.008), z3);
-
           const sinR = Math.sin(rotY);
           const cosR = Math.cos(rotY);
           const barZ = 0.85;
@@ -663,9 +643,12 @@ export class VehicleManager {
       }
     }
 
-    for (let i = ambFxCount; i < MAX_AMBULANCE_FX; i++) {
-      this.ambRings[i].visible = false;
-      this.ambBeacons[i].visible = false;
+    for (const [vid, fx] of this.ambFxByVid.entries()) {
+      const stillPresent = this.currFrame.vehicles.get(vid)?.type === "ambulance";
+      if (!stillPresent) {
+        this.ambFxGroup.remove(fx.ring, fx.beacon);
+        this.ambFxByVid.delete(vid);
+      }
     }
 
     this.activeAmbulancePos = firstAmbPos;

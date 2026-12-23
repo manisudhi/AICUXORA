@@ -664,6 +664,7 @@ class TrafficEnv:
             "--step-length", str(SUMO_STEP_LENGTH),
             "--lateral-resolution", str(LATERAL_RESOLUTION),
             "--time-to-teleport", str(TIME_TO_TELEPORT),
+            "--collision.action", "warn",
             "--no-step-log", "true",
             "--seed", str(self.seed),
         ]
@@ -673,15 +674,30 @@ class TrafficEnv:
         self._traci.start(cmd)
         self._started = True
 
-        # Cache passenger parameters from vTypes (per Phase 1 HANDOFF.md)
         self._pax_by_vtype = dict(DEFAULT_PASSENGERS)
-        for vtype_id in self._traci.vehicletype.getIDList():
+        vtype_ids = set(self._traci.vehicletype.getIDList())
+        for vtype_id in vtype_ids:
             raw = self._traci.vehicletype.getParameter(vtype_id, "passengers")
             if raw not in ("", None):
                 try:
                     self._pax_by_vtype[vtype_id] = float(raw)
                 except ValueError:
                     pass
+        if "bus" in vtype_ids:
+            self._traci.vehicletype.setLateralAlignment("bus", "center")
+            self._traci.vehicletype.setMinGapLat("bus", 0.55)
+        if "car" in vtype_ids:
+            self._traci.vehicletype.setLateralAlignment("car", "center")
+            self._traci.vehicletype.setMinGapLat("car", 0.45)
+        if "ambulance" in vtype_ids:
+            self._traci.vehicletype.setLateralAlignment("ambulance", "center")
+            self._traci.vehicletype.setMinGapLat("ambulance", 0.35)
+        if "two_wheeler" in vtype_ids:
+            self._traci.vehicletype.setLateralAlignment("two_wheeler", "nice")
+            self._traci.vehicletype.setMinGapLat("two_wheeler", 0.3)
+        if "auto_rickshaw" in vtype_ids:
+            self._traci.vehicletype.setLateralAlignment("auto_rickshaw", "nice")
+            self._traci.vehicletype.setMinGapLat("auto_rickshaw", 0.4)
 
         self._metrics.reset(pax_by_vtype=self._pax_by_vtype, veh_meta=self._veh_meta)
         self._install_actuated_program()

@@ -1,5 +1,3 @@
-"""Isolated 'spawn' SUMO simulation worker process for the FastAPI backend."""
-
 from __future__ import annotations
 
 import ctypes
@@ -8,7 +6,7 @@ import os
 import queue
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from env.config import ROOT
@@ -16,43 +14,45 @@ from env.config import ROOT
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from backend.protocol import (  # noqa: E402
+from backend.preemption import AmbulanceTracker, LivePreemptionWrapper
+from backend.protocol import (
+    CHECKPOINT_PATH,
     MAX_SPEED,
     MIN_SPEED,
-    CHECKPOINT_PATH,
     build_error_message,
     build_reset_done_message,
     checkpoint_exists,
+    to_active_controller,
 )
-from baselines.actuated import ActuatedController  # noqa: E402
-from baselines.base import BaseController  # noqa: E402
-from baselines.fixed_time import FixedTimeController  # noqa: E402
-from baselines.max_pressure import MaxPressureController  # noqa: E402
-from baselines.preemption import PreemptionWrapper  # noqa: E402
-from env.config import JUNCTIONS  # noqa: E402
-from env.traffic_env import TrafficEnv  # noqa: E402
-from marl.infer import MARLController  # noqa: E402
+from baselines.actuated import ActuatedController
+from baselines.base import BaseController
+from baselines.fixed_time import FixedTimeController
+from baselines.max_pressure import MaxPressureController
+from env.config import JUNCTIONS
+from env.traffic_env import TrafficEnv
+from marl.infer import MARLController
 
 
 @dataclass
 class _WorkerState:
     controller_name: str = "fixed"
+    control_epoch: int = 1
     scenario: str = "peak"
     seed: int = 0
     speed: float = 1.0
     paused: bool = False
     shutdown: bool = False
     warming_up: bool = False
-    pending_controller: str | None = None
-    pending_reset: tuple[str, int] | None = None
+    pending_controller: tuple[str, int] | None = None
+    pending_reset: tuple[str, int, int] | None = None
     pending_spawn_ambulance: int = 0
     parent_pid: int = 0
     last_parent_check: float = 0.0
     amb_route_cache: dict[str, list[str]] | None = None
+    amb_tracker: AmbulanceTracker = field(default_factory=AmbulanceTracker)
 
 
 def _is_parent_alive(parent_pid: int) -> bool:
-    """Return False if the parent backend process has exited."""
     if parent_pid <= 0:
         return True
     if os.name == "nt":
@@ -84,31 +84,18 @@ def _create_controller(name: str, env: TrafficEnv | None = None) -> BaseControll
         if not checkpoint_exists():
             raise ValueError(f"Controller '{name}' requires checkpoints/mappo_best.pt.")
         base = MARLController(checkpoint_path=CHECKPOINT_PATH, name="mappo")
-        return PreemptionWrapper(base, env=env, name="mappo_preempt")
+        return LivePreemptionWrapper(base, env=env, name="mappo_preempt")
     raise ValueError(f"Unknown controller '{name}'.")
 
 
-def _preempted_junctions(ctrl: BaseController) -> list[str]:
-    if isinstance(ctrl, PreemptionWrapper):
-        return ctrl.active_junctions
-    return []
-
-
-def _build_status_payload(
-    env: TrafficEnv,
+def _preemption_state(
     state: _WorkerState,
-    ctrl: BaseController | None = None,
-) -> dict[str, Any]:
-    return {
-        "type": "status",
-        "controller": state.controller_name,
-        "scenario": env.scenario,
-        "seed": env.seed,
-        "speed": state.speed,
-        "paused": state.paused,
-        "sim_time": env.sim_time,
-        "preempted_junctions": _preempted_junctions(ctrl) if ctrl is not None else [],
-    }
+    ctrl: BaseController | None,
+) -> tuple[bool, list[dict[str, Any]]]:
+    enabled = state.controller_name == "mappo_preempt"
+    if enabled and isinstance(ctrl, LivePreemptionWrapper):
+        return True, ctrl.preempted_junctions_details
+    return enabled, []
 
 
 def _collect_ambulance_routes(
@@ -120,7 +107,6 @@ def _collect_ambulance_routes(
         state.amb_route_cache = {}
     active_ambs = [v["id"] for v in vehicles if v.get("type") == "ambulance"]
     active_set = set(active_ambs)
-    # Prune completed ambulances
     for vid in list(state.amb_route_cache.keys()):
         if vid not in active_set:
             state.amb_route_cache.pop(vid, None)
@@ -138,23 +124,80 @@ def _collect_ambulance_routes(
     return routes_out
 
 
+def _build_ambulance_telemetry(
+    env: TrafficEnv,
+    state: _WorkerState,
+    ctrl: BaseController | None,
+    preempted: list[dict[str, Any]],
+    last_info: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    preempted_ids = {str(p.get("target_amb_id", "")) for p in preempted if p.get("target_amb_id")}
+    ambulances_info = last_info.get("ambulances", []) if last_info else []
+    if isinstance(ctrl, LivePreemptionWrapper) and state.controller_name == "mappo_preempt":
+        telemetry, _, _ = ctrl.tracker.update_from_env(
+            env,
+            float(env.sim_time),
+            ambulances_info,
+            preempted_ids,
+        )
+        return telemetry
+    telemetry, _, _ = state.amb_tracker.update_from_env(
+        env,
+        float(env.sim_time),
+        ambulances_info,
+        set(),
+    )
+    return telemetry
+
+
+def _build_status_payload(
+    env: TrafficEnv,
+    state: _WorkerState,
+    ctrl: BaseController | None = None,
+    last_info: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    preemption_enabled, preempted = _preemption_state(state, ctrl)
+    ambulances = _build_ambulance_telemetry(env, state, ctrl, preempted, last_info)
+    return {
+        "type": "status",
+        "control_epoch": int(state.control_epoch),
+        "controller": state.controller_name,
+        "active_controller": to_active_controller(state.controller_name),
+        "preemption_enabled": preemption_enabled,
+        "preempted_junctions": preempted,
+        "ambulances": ambulances,
+        "scenario": env.scenario,
+        "seed": env.seed,
+        "speed": state.speed,
+        "paused": state.paused,
+        "sim_time": env.sim_time,
+    }
+
+
 def _build_tick_payload(
     env: TrafficEnv,
     state: _WorkerState,
     ctrl: BaseController | None = None,
+    last_info: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     snap = env.snapshot()
     kpis = env.get_metrics()
     amb_routes = _collect_ambulance_routes(env, state, snap["vehicles"])
+    preemption_enabled, preempted = _preemption_state(state, ctrl)
+    ambulances = _build_ambulance_telemetry(env, state, ctrl, preempted, last_info)
     return {
         "type": "tick",
+        "control_epoch": int(state.control_epoch),
         "t": snap["t"],
         "controller": state.controller_name,
+        "active_controller": to_active_controller(state.controller_name),
+        "preemption_enabled": preemption_enabled,
+        "preempted_junctions": preempted,
+        "ambulances": ambulances,
         "vehicles": snap["vehicles"],
         "signals": snap["signals"],
         "kpis": kpis,
         "ambulance_routes": amb_routes,
-        "preempted_junctions": _preempted_junctions(ctrl) if ctrl is not None else [],
         "paused": state.paused,
         "speed": state.speed,
         "scenario": env.scenario,
@@ -163,11 +206,9 @@ def _build_tick_payload(
 
 
 def _emit_frame(frame_queue: mp.Queue, payload: dict[str, Any]) -> None:
-    """Push a frame/event to the backend queue without blocking forever."""
     try:
         frame_queue.put_nowait(payload)
     except queue.Full:
-        # Drop oldest tick if full, then retry
         try:
             frame_queue.get_nowait()
         except queue.Empty:
@@ -179,10 +220,6 @@ def _emit_frame(frame_queue: mp.Queue, payload: dict[str, Any]) -> None:
 
 
 def _drain_commands(cmd_queue: mp.Queue, state: _WorkerState, frame_queue: mp.Queue) -> bool:
-    """Process immediate state flags (pause, speed) and queue structural commands.
-
-    Returns True if a state/status change occurred (used to notify clients if paused).
-    """
     now = time.monotonic()
     if state.parent_pid > 0 and (now - state.last_parent_check) >= 0.25:
         state.last_parent_check = now
@@ -214,9 +251,15 @@ def _drain_commands(cmd_queue: mp.Queue, state: _WorkerState, frame_queue: mp.Qu
                 state.speed = val
                 changed = True
         elif cmd == "set_controller":
-            state.pending_controller = str(msg.get("value"))
+            target = str(msg.get("value"))
+            epoch = int(msg.get("epoch", state.control_epoch + 1))
+            state.pending_controller = (target, epoch)
+            changed = True
         elif cmd == "reset":
-            state.pending_reset = (str(msg.get("scenario", state.scenario)), int(msg.get("seed", 0)))
+            sc = str(msg.get("scenario", state.scenario))
+            sd = int(msg.get("seed", 0))
+            epoch = int(msg.get("epoch", state.control_epoch + 1))
+            state.pending_reset = (sc, sd, epoch)
             state.paused = False
             changed = True
         elif cmd == "spawn_ambulance":
@@ -231,23 +274,27 @@ def _apply_controller_switch(
     state: _WorkerState,
     current_ctrl: BaseController,
     new_name: str,
+    new_epoch: int,
     frame_queue: mp.Queue,
 ) -> BaseController:
+    if isinstance(current_ctrl, LivePreemptionWrapper):
+        current_ctrl.reset_preemption_state()
+    for jid in JUNCTIONS:
+        env.set_preemption(jid, False)
+
+    state.control_epoch = max(state.control_epoch, int(new_epoch))
+
     if new_name == state.controller_name:
+        if hasattr(current_ctrl, "reset_preemption_state"):
+            current_ctrl.reset_preemption_state()
         return current_ctrl
+
     try:
         new_ctrl = _create_controller(new_name, env=env)
     except ValueError as exc:
         _emit_frame(frame_queue, build_error_message(str(exc)))
         return current_ctrl
 
-    # Clear any active preemption overrides before switching
-    if isinstance(current_ctrl, PreemptionWrapper):
-        current_ctrl.release_all()
-    for jid in JUNCTIONS:
-        env.set_preemption(jid, False)
-
-    # Hand control back to env when switching away from actuated, or enable for actuated
     use_actuated = bool(getattr(new_ctrl, "uses_sumo_actuated", False))
     env.set_sumo_actuated(use_actuated)
     new_ctrl.reset()
@@ -263,9 +310,9 @@ def _sim_worker_main(
     initial_controller: str = "fixed",
     parent_pid: int = 0,
 ) -> None:
-    """Entry point for the spawned SUMO simulation process."""
     state = _WorkerState(
         controller_name=initial_controller,
+        control_epoch=1,
         scenario=initial_scenario,
         seed=int(initial_seed),
         parent_pid=int(parent_pid),
@@ -279,6 +326,7 @@ def _sim_worker_main(
         split="train",
     )
     ctrl = _create_controller(state.controller_name, env=env)
+    last_info: dict[str, Any] = {}
 
     def _run_fast_warmup(
         cur_obs: dict[str, Any],
@@ -294,11 +342,19 @@ def _sim_worker_main(
                 _drain_commands(cmd_queue, state, frame_queue)
                 if state.shutdown or state.pending_reset is not None:
                     break
-                acts = ctrl.act(cur_obs, cur_info)
+                if state.pending_controller is not None:
+                    t_ctrl, t_epoch = state.pending_controller
+                    state.pending_controller = None
+                    ctrl_ref[0] = _apply_controller_switch(
+                        env, state, ctrl_ref[0], t_ctrl, t_epoch, frame_queue
+                    )
+                acts = ctrl_ref[0].act(cur_obs, cur_info)
                 cur_obs, _, _, cur_info = env.step(acts)
         finally:
             state.warming_up = False
         return cur_obs, cur_info
+
+    ctrl_ref: list[BaseController] = [ctrl]
 
     def on_tick(cur_env: TrafficEnv) -> None:
         if state.warming_up:
@@ -307,28 +363,30 @@ def _sim_worker_main(
         _drain_commands(cmd_queue, state, frame_queue)
         if state.shutdown or state.pending_reset is not None:
             return
-        _emit_frame(frame_queue, _build_tick_payload(cur_env, state, ctrl))
+        if state.pending_controller is not None:
+            return
+        _emit_frame(frame_queue, _build_tick_payload(cur_env, state, ctrl_ref[0], last_info))
 
-        # Wait while paused, waking immediately on unpause, reset, or shutdown
         if state.paused and not state.shutdown and state.pending_reset is None:
-            _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl))
+            _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl_ref[0], last_info))
         while state.paused and not state.shutdown and state.pending_reset is None:
             time.sleep(0.03)
             if _drain_commands(cmd_queue, state, frame_queue):
-                _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl))
+                if state.pending_controller is None:
+                    _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl_ref[0], last_info))
                 step_start = time.monotonic()
 
         if state.shutdown or state.pending_reset is not None:
             return
 
-        # Real-time pacing: 1 sim second takes (1.0 / speed) wall seconds
         while not state.shutdown and state.pending_reset is None:
             if state.paused:
-                _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl))
+                _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl_ref[0], last_info))
                 while state.paused and not state.shutdown and state.pending_reset is None:
                     time.sleep(0.03)
                     if _drain_commands(cmd_queue, state, frame_queue):
-                        _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl))
+                        if state.pending_controller is None:
+                            _emit_frame(frame_queue, _build_status_payload(cur_env, state, ctrl_ref[0], last_info))
                         step_start = time.monotonic()
                 break
 
@@ -342,61 +400,92 @@ def _sim_worker_main(
 
     env.set_tick_callback(on_tick)
 
+    def _reset_simulation(scenario: str, seed: int, warmup_sec: int) -> tuple[dict[str, Any], dict[str, Any]]:
+        state.pending_spawn_ambulance = 0
+        state.amb_route_cache = {}
+        state.amb_tracker.reset()
+        state.scenario = scenario
+        state.seed = int(seed)
+        next_obs, next_info = env.reset(scenario=state.scenario, seed=state.seed)
+        if isinstance(ctrl_ref[0], LivePreemptionWrapper):
+            ctrl_ref[0].reset_preemption_state()
+        for jid in JUNCTIONS:
+            env.set_preemption(jid, False)
+        ctrl_ref[0].reset()
+        env.set_sumo_actuated(bool(getattr(ctrl_ref[0], "uses_sumo_actuated", False)))
+        next_obs, next_info = _run_fast_warmup(next_obs, next_info, warmup_sec=warmup_sec)
+        return next_obs, next_info
+
     try:
         obs, info = env.reset(scenario=state.scenario, seed=state.seed)
-        ctrl.reset()
-        env.set_sumo_actuated(bool(getattr(ctrl, "uses_sumo_actuated", False)))
+        last_info = info
+        ctrl_ref[0].reset()
+        env.set_sumo_actuated(bool(getattr(ctrl_ref[0], "uses_sumo_actuated", False)))
         obs, info = _run_fast_warmup(obs, info, warmup_sec=120)
-        _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl))
+        last_info = info
+        _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
 
         while not state.shutdown:
             _drain_commands(cmd_queue, state, frame_queue)
             if state.shutdown:
                 break
 
-            # Handle pause if already paused between env.step() calls
+            if state.pending_controller is not None:
+                target_ctrl, target_epoch = state.pending_controller
+                state.pending_controller = None
+                prev_actuated = env._actuated_mode
+                ctrl_ref[0] = _apply_controller_switch(
+                    env, state, ctrl_ref[0], target_ctrl, target_epoch, frame_queue
+                )
+                if prev_actuated and not env._actuated_mode:
+                    info["current_phase"] = dict(env._current_phase)
+                    info["time_in_phase"] = dict(env._time_in_phase)
+                    info["action_mask"] = {j: env._compute_action_mask(j) for j in JUNCTIONS}
+                    last_info = info
+                _emit_frame(frame_queue, _build_status_payload(env, state, ctrl_ref[0], last_info))
+                _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
+
             if state.paused and not state.shutdown and state.pending_reset is None:
-                _emit_frame(frame_queue, _build_status_payload(env, state, ctrl))
+                _emit_frame(frame_queue, _build_status_payload(env, state, ctrl_ref[0], last_info))
             while state.paused and not state.shutdown and state.pending_reset is None:
                 time.sleep(0.03)
                 if _drain_commands(cmd_queue, state, frame_queue):
-                    _emit_frame(frame_queue, _build_status_payload(env, state, ctrl))
+                    if state.pending_controller is not None:
+                        target_ctrl, target_epoch = state.pending_controller
+                        state.pending_controller = None
+                        prev_actuated = env._actuated_mode
+                        ctrl_ref[0] = _apply_controller_switch(
+                            env, state, ctrl_ref[0], target_ctrl, target_epoch, frame_queue
+                        )
+                        if prev_actuated and not env._actuated_mode:
+                            info["current_phase"] = dict(env._current_phase)
+                            info["time_in_phase"] = dict(env._time_in_phase)
+                            info["action_mask"] = {j: env._compute_action_mask(j) for j in JUNCTIONS}
+                            last_info = info
+                        _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
+                    _emit_frame(frame_queue, _build_status_payload(env, state, ctrl_ref[0], last_info))
 
             if state.shutdown:
                 break
 
-            # Apply reset between env.step() calls
             if state.pending_reset is not None:
-                sc, sd = state.pending_reset
+                sc, sd, epoch = state.pending_reset
                 state.pending_reset = None
-                state.pending_spawn_ambulance = 0
-                state.amb_route_cache = {}
-                state.scenario = sc
-                state.seed = int(sd)
-                obs, info = env.reset(scenario=state.scenario, seed=state.seed)
-                for jid in JUNCTIONS:
-                    env.set_preemption(jid, False)
-                ctrl.reset()
-                env.set_sumo_actuated(bool(getattr(ctrl, "uses_sumo_actuated", False)))
-                obs, info = _run_fast_warmup(obs, info, warmup_sec=120)
-                _emit_frame(frame_queue, build_reset_done_message(state.scenario, state.seed))
-                _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl))
+                state.control_epoch = max(state.control_epoch, int(epoch))
+                obs, info = _reset_simulation(sc, sd, warmup_sec=120)
+                last_info = info
+                _emit_frame(
+                    frame_queue,
+                    build_reset_done_message(
+                        state.scenario,
+                        state.seed,
+                        control_epoch=state.control_epoch,
+                        controller=state.controller_name,
+                    ),
+                )
+                _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
                 continue
 
-            # Apply controller switch between env.step() calls
-            if state.pending_controller is not None:
-                target_ctrl = state.pending_controller
-                state.pending_controller = None
-                prev_actuated = env._actuated_mode
-                ctrl = _apply_controller_switch(env, state, ctrl, target_ctrl, frame_queue)
-                if prev_actuated and not env._actuated_mode:
-                    # Refresh stale actuated timing/mask fields before calling the new controller
-                    info["current_phase"] = dict(env._current_phase)
-                    info["time_in_phase"] = dict(env._time_in_phase)
-                    info["action_mask"] = {j: env._compute_action_mask(j) for j in JUNCTIONS}
-                _emit_frame(frame_queue, _build_status_payload(env, state, ctrl))
-
-            # Spawn any queued ambulances between env.step() calls
             while state.pending_spawn_ambulance > 0:
                 state.pending_spawn_ambulance -= 1
                 try:
@@ -404,19 +493,36 @@ def _sim_worker_main(
                 except Exception as exc:
                     _emit_frame(frame_queue, build_error_message(f"Failed to spawn ambulance: {exc}"))
 
-            actions = ctrl.act(obs, info)
+            actions = ctrl_ref[0].act(obs, info)
             obs, _, _, info = env.step(actions)
+            last_info = info
 
-            # Note: reset/controller commands may have arrived during step() tick callbacks
             if state.pending_reset is not None or state.shutdown:
                 continue
+
+            if env._traci is not None:
+                try:
+                    min_expected = int(env._traci.simulation.getMinExpectedNumber())
+                except Exception:
+                    min_expected = 1
+                if min_expected <= 0:
+                    obs, info = _reset_simulation(state.scenario, state.seed, warmup_sec=0)
+                    last_info = info
+                    _emit_frame(
+                        frame_queue,
+                        build_reset_done_message(
+                            state.scenario,
+                            state.seed,
+                            control_epoch=state.control_epoch,
+                            controller=state.controller_name,
+                        ),
+                    )
+                    _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl_ref[0], last_info))
     finally:
         env.close()
 
 
 class SimManager:
-    """Lifecycle and IPC manager for the spawned SUMO process."""
-
     def __init__(
         self,
         initial_scenario: str = "peak",
