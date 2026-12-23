@@ -1,13 +1,46 @@
 # HANDOFF — AICUXORA (PS-03)
 
 ## Latest Completed Turn
-- **Turn**: T6 (Person 1 — Simulation and QA)
-- **Commit Message**: `[Phase 6 - Person 1] Final evaluation and demo launcher`
-- **Next Turn**: **Project Complete (Final Turn T6 Done)**
+- **Turn**: City & 3D Upgrade (Stages 1–7, Asset Protocol)
+- **Commit Message**: `[Upgrade] Curved Indian city, GLB assets and peak traffic`
+- **Next Turn**: **Project Complete (Curved Indian City + GLB Assets + Peak Traffic Verified)**
 
 ---
 
-## What Changed in Turn T6
+## What Changed in the City & 3D Upgrade
+1. **Curved Indian SUMO Network (`scripts/build_network.py`, `sumo_net/grid_2x3.net.xml`)**:
+   - Staggered `J1..J6` positions (max `<= 22 m`, preserving `J4.x < J1.x` and all junction/phase/TLS contracts) and added organic S-curve & sweeping boundary road shapes with `78 m` cardinal straight leads before every stop line.
+   - Verified all edge lengths stay within `4.51% <= 5%` of original straight lengths (`results/stage1_upgrade_ref.json` vs `results/baseline_upgrade_ref.json`: `+0.00%` baseline pax wait & throughput delta).
+2. **Downloaded & Optimized CC0 Asset Library (`frontend/public/`, `docs/ASSETS.md`)**:
+   - `24.33 MB / 80 MB` budget total: `22` CC0 GLBs (`7` vehicle GLBs in `frontend/public/models/vehicles/`, `9` street prop/tree GLBs in `frontend/public/models/props/`, `6` Indian building/landmark GLBs in `frontend/public/models/buildings/`), `5` Poly Haven 1K PBR texture sets (`15` `.jpg` maps in `frontend/public/textures/`), and `1` 1K sky HDRI (`frontend/public/hdri/belfast_sunset_puresky_1k.hdr`).
+3. **Curved PBR Roads, Streetscape & Buildings (`frontend/src/scene/roadGeometry.ts`, `glbUtils.ts`, `cityProps.ts`, `city.ts`)**:
+   - Built mitred PBR asphalt ribbons following `.net.xml` polylines, brick footpaths, black/yellow kerbs, black/white medians with planters, plazas, compounds, and parks.
+   - Built curve-following modular Indian facades with shop shutters/awnings, canvas English + regional-script signboards, Sintex rooftop tanks, `J1..J6` landmarks, banyan/neem/palm trees, streetlamps, utility poles + sagging wires, parked two-wheelers, and pedestrians.
+4. **GLB Vehicles & Riders (`frontend/src/scene/vehicles.ts`)**:
+   - Instanced normalized GLB meshes for `two_wheeler` (with attached jacket-tinted rider), `auto_rickshaw`, 3 persistent `car` styles (`car_hatchback`, `car_sedan`, `car_suv`), `bus`, and `ambulance` with soft contact shadows, brake lights, and flashing red/blue ambulance lightbar pods + corridor halo.
+5. **Lighting, Peak Rush-Hour Default & Viewer Polish (`frontend/src/main.ts`, `ui/replayView.ts`, `backend/`, `env/`, `scripts/make_demand.py`)**:
+   - Added CC0 HDRI PMREM ambient reflections, warm late-afternoon `DirectionalLight` camera-following soft shadows, exponential atmospheric haze, `THREE.DefaultLoadingManager` loading progress bar, and improved `Follow Amb` close-up tracking.
+   - Added heavy Indian rush-hour `peak` scenario (`4100 veh/hr`, `48% two_wheeler`, `27% auto_rickshaw`, `17% car`, `6% bus`, `2% ambulance`) as the live demo default with a `120 s` fast warm-up on start/reset (`sumo_net/demand/peak/peak_seed0..4.rou.xml`).
+   - Re-recorded curved-network Judge Replay (`results/replay/comparison.json.gz`, `225,010` bytes, `301` frames: Fixed PaxWait `55.01 s` vs MAPPO `41.99 s`, Fixed AmbDelay `39.25 s` vs MAPPO `14.45 s`) and re-ran all 175 unseen test episodes (`results/eval.csv`, `results/report.md`).
+   - Saved before/after visual verification screenshots under `docs/screenshots/baseline/` and `docs/screenshots/stage1/` .. `docs/screenshots/stage7/` (`Low` `93 FPS`, `Med` `82–105 FPS`, `High` `87–110 FPS`, `< 260` draw calls, `0` console errors in Playwright).
+
+---
+
+## Heavy Indian Rush-Hour (`peak`) Results (`results/eval_peak.csv`, `35` Runs, `1800 s`)
+
+| Controller | PaxWait (s/pax) | AmbDelay (s/amb) | CorridorTime (s) | AvgQueue (veh) | MaxQueue (veh) | Throughput (veh) | Backlog | Teleports |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **Fixed-Time** | 112.81 ± 4.80 | 95.19 ± 12.97 | 171.65 ± 15.16 | 82.57 ± 5.52 | 148.4 ± 14.4 | 1793.6 ± 6.7 | 0.20 ± 0.40 | 0.20 ± 0.40 |
+| **Actuated** | 84.28 ± 1.65 | 70.77 ± 6.59 | 147.95 ± 8.28 | 55.20 ± 1.82 | 109.8 ± 7.7 | 1843.0 ± 16.7 | 0.20 ± 0.40 | 0.20 ± 0.40 |
+| **Max-Pressure** | 278.18 ± 38.65 | 179.74 ± 50.28 | 245.04 ± 52.13 | 266.61 ± 41.69 | 695.2 ± 106.5 | 1230.4 ± 98.5 | 34.80 ± 6.18 | 0.00 ± 0.00 |
+| **IPPO** | 70.69 ± 1.19 | 39.76 ± 3.07 | 117.66 ± 5.16 | 53.88 ± 1.66 | 100.8 ± 5.7 | 1848.4 ± 12.8 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| **IPPO-coop** | **68.32 ± 1.92** | 40.74 ± 5.73 | 118.90 ± 8.02 | **53.27 ± 3.33** | **94.0 ± 10.4** | **1849.2 ± 13.7** | 0.20 ± 0.40 | 0.00 ± 0.00 |
+| **MAPPO** | 100.31 ± 41.03 | 56.93 ± 31.81 | 133.25 ± 30.29 | 83.99 ± 41.10 | 194.0 ± 142.0 | 1747.0 ± 135.5 | 9.80 ± 19.10 | 0.00 ± 0.00 |
+| **MAPPO+Preempt** | 79.85 ± 9.41 | **20.17 ± 5.15** | **97.78 ± 5.17** | 61.69 ± 5.95 | 132.8 ± 47.8 | 1811.8 ± 46.0 | 0.20 ± 0.40 | 0.00 ± 0.00 |
+
+---
+
+## What Changed in Earlier Turn T6 (Baseline Complete)
 1. Implemented full unseen test evaluation suite (`scripts/evaluate_all.py`):
    - Evaluates all **7** controllers (`fixed`, `actuated`, `maxpressure`, `ippo`, `ippo_coop`, `mappo`, `mappo_preempt`) across all **5** unseen test scenarios (`cars_light`, `mixed`, `rush_asymmetric`, `spillback_stress`, `ambulance_frequent`) and **5** unseen test seeds (`100..104`) at `1800 s` horizon (**175 runs total**).
    - Enforces `--time-to-teleport -1`, `bluelight=OFF`, zero retraining/tuning on test demand, identical `.rou.xml` demand verified by SHA-256 across every controller, zero dropped seeds, and explicit deadlocked/teleport run flagging.

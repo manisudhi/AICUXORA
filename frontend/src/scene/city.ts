@@ -6,6 +6,15 @@ import type {
   SignalState,
   TlsLinkInfo,
 } from "../types";
+import { buildIndianStreetLife } from "./cityProps";
+import {
+  buildArcDashedQuads,
+  buildMitredRibbon,
+  buildStripedKerb3D,
+  cleanPolylineXZ,
+  loadPbrMaps,
+  samplePolyline,
+} from "./roadGeometry";
 
 export interface CityBuildResult {
   root: THREE.Group;
@@ -63,59 +72,6 @@ function distPointToSegSq(
   return dx * dx + dz * dz;
 }
 
-function makeRibbonGeometry(
-  points: [number, number][],
-  width: number,
-  y: number
-): THREE.BufferGeometry | null {
-  if (points.length < 2) return null;
-  const halfW = width * 0.5;
-  const positions: number[] = [];
-  const normals: number[] = [];
-
-  for (let i = 0; i < points.length - 1; i++) {
-    const ax = points[i][0];
-    const az = -points[i][1];
-    const bx = points[i + 1][0];
-    const bz = -points[i + 1][1];
-    const dx = bx - ax;
-    const dz = bz - az;
-    const len = Math.hypot(dx, dz);
-    if (len < 1e-4) continue;
-    const ux = dx / len;
-    const uz = dz / len;
-    // Left normal in XZ when facing (ux, 0, uz): (uz, 0, -ux)
-    const lx = uz * halfW;
-    const lz = -ux * halfW;
-
-    const l0x = ax + lx;
-    const l0z = az + lz;
-    const r0x = ax - lx;
-    const r0z = az - lz;
-    const l1x = bx + lx;
-    const l1z = bz + lz;
-    const r1x = bx - lx;
-    const r1z = bz - lz;
-
-    // Two CCW triangles with +Y normal
-    positions.push(
-      l0x, y, l0z,
-      r0x, y, r0z,
-      l1x, y, l1z,
-      r0x, y, r0z,
-      r1x, y, r1z,
-      l1x, y, l1z
-    );
-    for (let k = 0; k < 6; k++) normals.push(0, 1, 0);
-  }
-
-  if (positions.length === 0) return null;
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
-  geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-  return geom;
-}
-
 function makeQuadXZ(
   cx: number,
   cz: number,
@@ -161,13 +117,14 @@ function makeQuadXZ(
 
 function toColoredNonIndexed(
   geom: THREE.BufferGeometry,
-  colorHex: number
+  colorHex: number,
+  keepUv = false
 ): THREE.BufferGeometry {
   const nonIdx = geom.index ? geom.toNonIndexed() : geom.clone();
   if (!nonIdx.getAttribute("normal")) {
     nonIdx.computeVertexNormals();
   }
-  if (nonIdx.getAttribute("uv")) {
+  if (!keepUv && nonIdx.getAttribute("uv")) {
     nonIdx.deleteAttribute("uv");
   }
   const count = nonIdx.getAttribute("position").count;
@@ -182,7 +139,36 @@ function toColoredNonIndexed(
   return nonIdx;
 }
 
-export function buildCityScene(network: NetworkPayload): CityBuildResult {
+function ensureUniformVertexColors(geom: THREE.BufferGeometry, colorHex: number): THREE.BufferGeometry {
+  const g = geom.index ? geom.toNonIndexed() : geom;
+  if (!g.getAttribute("color")) {
+    const count = g.getAttribute("position").count;
+    const cols = new Float32Array(count * 3);
+    const c = new THREE.Color(colorHex);
+    for (let i = 0; i < count; i++) {
+      cols[i * 3] = c.r;
+      cols[i * 3 + 1] = c.g;
+      cols[i * 3 + 2] = c.b;
+    }
+    g.setAttribute("color", new THREE.BufferAttribute(cols, 3));
+  }
+  return g;
+}
+
+function applyWorldPlanarUvs(geom: THREE.BufferGeometry, metersPerTile: number): void {
+  const pos = geom.getAttribute("position");
+  const uvs = new Float32Array(pos.count * 2);
+  for (let i = 0; i < pos.count; i++) {
+    uvs[i * 2] = pos.getX(i) / metersPerTile;
+    uvs[i * 2 + 1] = -pos.getZ(i) / metersPerTile;
+  }
+  geom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
+}
+
+export function buildCityScene(
+  network: NetworkPayload,
+  maxAnisotropy = 4
+): CityBuildResult {
   const root = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
   const track = <T extends { dispose: () => void }>(obj: T): T => {
@@ -195,32 +181,54 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
   const spanX = network.bounds.max_x - network.bounds.min_x;
   const spanZ = network.bounds.max_y - network.bounds.min_y;
 
-  // 1. Ground plane
-  const groundGeom = track(new THREE.PlaneGeometry(spanX + 800, spanZ + 800));
+  // Shared PBR texture maps (1K CC0 Poly Haven)
+  const asphaltMaps = loadPbrMaps("/textures/asphalt_02", 1, 1, maxAnisotropy, track);
+  const concreteMaps = loadPbrMaps("/textures/concrete_floor_02", 1, 1, maxAnisotropy, track);
+  const paverMaps = loadPbrMaps("/textures/brick_pavement_02", 1, 1, maxAnisotropy, track);
+  const plasterMaps = loadPbrMaps("/textures/clay_plaster", 1, 1, maxAnisotropy, track);
+
+  // 1. Urban Ground Plane (textured compacted concrete/urban earth, zero empty void)
+  const groundW = spanX + 900;
+  const groundD = spanZ + 900;
+  const groundGeom = track(new THREE.PlaneGeometry(groundW, groundD));
   groundGeom.rotateX(-Math.PI / 2);
+  const uvAttr = groundGeom.getAttribute("uv");
+  for (let i = 0; i < uvAttr.count; i++) {
+    uvAttr.setXY(i, (uvAttr.getX(i) * groundW) / 26.0, (uvAttr.getY(i) * groundD) / 26.0);
+  }
   const groundMat = track(
     new THREE.MeshStandardMaterial({
-      color: 0x26312a,
-      roughness: 0.96,
-      metalness: 0.0,
+      color: 0x9b907f,
+      map: concreteMaps.map,
+      normalMap: concreteMaps.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: concreteMaps.roughnessMap,
+      roughness: 0.94,
+      metalness: 0.02,
     })
   );
   const groundMesh = new THREE.Mesh(groundGeom, groundMat);
-  groundMesh.position.set(cx, -0.05, cz);
+  groundMesh.position.set(cx, -0.04, cz);
   groundMesh.receiveShadow = true;
   root.add(groundMesh);
 
-  // Build spatial collision structures from /network shapes
+  // Spatial collision structures from /network shapes
   const roadSegments: Segment2D[] = [];
   const junctionZones: Array<{ x: number; z: number; r: number }> = [];
 
   const sidewalkGeoms: THREE.BufferGeometry[] = [];
   const asphaltGeoms: THREE.BufferGeometry[] = [];
+  const wearPatchGeoms: THREE.BufferGeometry[] = [];
   const whiteMarkGeoms: THREE.BufferGeometry[] = [];
   const yellowMarkGeoms: THREE.BufferGeometry[] = [];
+  const kerbGeoms: THREE.BufferGeometry[] = [];
+  const medianPlantGeoms: THREE.BufferGeometry[] = [];
+  const urbanPadGeoms: THREE.BufferGeometry[] = [];
+  const parkLotGeoms: THREE.BufferGeometry[] = [];
+  const earthLotGeoms: THREE.BufferGeometry[] = [];
 
-  // Group lanes by edge_id for clean lane dividers and median lines
   const lanesByEdge = new Map<string, typeof network.lanes>();
+  const laneRng = mulberry32(84219);
   for (const lane of network.lanes) {
     const arr = lanesByEdge.get(lane.edge_id) ?? [];
     arr.push(lane);
@@ -236,14 +244,39 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
       });
     }
 
-    const laneGeom = makeRibbonGeometry(lane.shape, lane.width + 0.08, 0.0);
+    // Mitred PBR asphalt ribbon with subtle tyre-track wear
+    const laneGeom = buildMitredRibbon(lane.shape, lane.width + 0.14, 0.0, {
+      uScale: 1.0,
+      vScale: 1.0 / 11.0,
+      tyreTrackShading: true,
+      baseColorHex: 0x8a9099,
+      seedOffset: laneRng() * 40.0,
+    });
     if (laneGeom) asphaltGeoms.push(laneGeom);
 
-    const apronGeom = makeRibbonGeometry(lane.shape, lane.width + 5.2, -0.025);
-    if (apronGeom) sidewalkGeoms.push(apronGeom);
+    // Subtle worn asphalt patches along curve segments
+    const cleanPts = cleanPolylineXZ(lane.shape);
+    if (cleanPts.length >= 2) {
+      const sampler = samplePolyline(cleanPts);
+      for (let s = 18.0; s < sampler.totalLength - 18.0; s += 34.0 + laneRng() * 28.0) {
+        if (laneRng() > 0.55) continue;
+        const p = sampler.at(s);
+        const patch = makeQuadXZ(
+          p.x + p.lx * (laneRng() - 0.5) * 0.9,
+          p.z + p.lz * (laneRng() - 0.5) * 0.9,
+          p.ux,
+          p.uz,
+          3.2 + laneRng() * 3.0,
+          0.9 + laneRng() * 0.5,
+          0.004
+        );
+        wearPatchGeoms.push(toColoredNonIndexed(patch, laneRng() > 0.5 ? 0x1e2024 : 0x2a2d32));
+        patch.dispose();
+      }
+    }
   }
 
-  // Junction polygons (asphalt)
+  // Junction polygons (world-space PBR asphalt UVs + uniform color matching lanes)
   for (const jn of network.junctions) {
     let maxR = 8;
     const jx = jn.coord[0];
@@ -258,121 +291,242 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     shape.closePath();
     junctionZones.push({ x: jx, z: jz, r: maxR });
 
-    const jGeom = new THREE.ShapeGeometry(shape);
-    jGeom.rotateX(-Math.PI / 2);
-    jGeom.translate(0, 0.002, 0);
-    if (jGeom.getAttribute("uv")) jGeom.deleteAttribute("uv");
-    asphaltGeoms.push(jGeom.toNonIndexed());
+    const jGeomRaw = new THREE.ShapeGeometry(shape);
+    jGeomRaw.rotateX(-Math.PI / 2);
+    jGeomRaw.translate(0, 0.002, 0);
+    const jGeom = jGeomRaw.toNonIndexed();
+    jGeomRaw.dispose();
+    applyWorldPlanarUvs(jGeom, 11.0);
+    asphaltGeoms.push(ensureUniformVertexColors(jGeom, 0x7c828b));
   }
 
-  // Lane markings, stop lines, crosswalks from /network shapes
+  // Lane markings, raised striped kerbs, textured footpaths & median planting along curves
+  const seenMedianCorridors = new Set<string>();
   for (const edgeLanes of lanesByEdge.values()) {
     edgeLanes.sort((a, b) => a.index - b.index);
     const maxLaneIdx = edgeLanes.length - 1;
+    const curbLane = edgeLanes[0];
+    const medLane = edgeLanes[maxLaneIdx];
 
+    // Curbside raised 3D kerb (black + yellow striped) & raised brick-paved footpath
+    if (curbLane && curbLane.shape.length >= 2) {
+      const curbOffset = curbLane.width * 0.5 + 0.18;
+      const kerb = buildStripedKerb3D(
+        curbLane.shape,
+        curbOffset,
+        0.30,
+        0.16,
+        1.6,
+        0x1d2128,
+        0xd99b16,
+        1.5,
+        1.5
+      );
+      if (kerb) kerbGeoms.push(kerb);
+
+      const footpathOffset = curbLane.width * 0.5 + 1.95;
+      const fpRibbon = buildMitredRibbon(curbLane.shape, 3.2, 0.08, {
+        offsetLeft: footpathOffset,
+        uScale: 0.6,
+        vScale: 1.0 / 5.5,
+      });
+      if (fpRibbon) sidewalkGeoms.push(fpRibbon);
+    }
+
+    // Arc-length dashed white dividers & curved yellow median border
     for (let li = 0; li < edgeLanes.length; li++) {
       const lane = edgeLanes[li];
       if (lane.shape.length < 2) continue;
 
-      const pStart = lane.shape[0];
-      const pEnd = lane.shape[lane.shape.length - 1];
-      const ax = pStart[0];
-      const az = -pStart[1];
-      const bx = pEnd[0];
-      const bz = -pEnd[1];
-      const dx = bx - ax;
-      const dz = bz - az;
-      const len = Math.hypot(dx, dz);
-      if (len < 1.0) continue;
-      const ux = dx / len;
-      const uz = dz / len;
-      // Left normal = (uz, -ux), Right normal = (-uz, ux)
-      const lx = uz;
-      const lz = -ux;
-
-      // Dashed white divider between adjacent same-direction lanes (on right boundary of lane li < max)
+      // Dashed faded-white divider between adjacent lanes on same carriageway
       if (li < maxLaneIdx) {
-        const dashLen = 3.0;
-        const gapLen = 4.0;
-        for (let d = 4.0; d < len - 6.0; d += dashLen + gapLen) {
-          const midD = d + dashLen * 0.5;
-          const mx = ax + ux * midD - lx * (lane.width * 0.5);
-          const mz = az + uz * midD - lz * (lane.width * 0.5);
-          whiteMarkGeoms.push(
-            makeQuadXZ(mx, mz, ux, uz, dashLen, 0.14, 0.012)
-          );
+        const dashed = buildArcDashedQuads(
+          lane.shape,
+          -lane.width * 0.5,
+          3.0,
+          4.5,
+          0.13,
+          0.015,
+          4.0,
+          6.0
+        );
+        if (dashed) whiteMarkGeoms.push(dashed);
+      }
+
+      // Continuous faded-yellow median line along the inner (right) edge of rightmost lane
+      if (li === maxLaneIdx) {
+        const yellowRibbon = buildMitredRibbon(lane.shape, 0.15, 0.016, {
+          offsetLeft: -lane.width * 0.5 + 0.09,
+          uScale: 1.0,
+          vScale: 0.1,
+        });
+        if (yellowRibbon) {
+          yellowRibbon.deleteAttribute("uv");
+          yellowMarkGeoms.push(yellowRibbon);
         }
       }
 
-      // Solid yellow median line on the rightmost boundary (left-hand traffic!)
-      if (li === maxLaneIdx) {
-        const mx = (ax + bx) * 0.5 - lx * (lane.width * 0.5 - 0.08);
-        const mz = (az + bz) * 0.5 - lz * (lane.width * 0.5 - 0.08);
-        yellowMarkGeoms.push(makeQuadXZ(mx, mz, ux, uz, len, 0.16, 0.013));
-      }
-
-      // Stop line + crosswalk on incoming lanes to TLS junctions
+      // Stop line + zebra crosswalk on incoming lanes to TLS (last 60m is straight)
       if (lane.is_incoming_to_tls) {
-        const stopX = bx - ux * 0.45;
-        const stopZ = bz - uz * 0.45;
-        whiteMarkGeoms.push(
-          makeQuadXZ(stopX, stopZ, ux, uz, 0.45, lane.width - 0.35, 0.015)
+        const cleanPts = cleanPolylineXZ(lane.shape);
+        if (cleanPts.length >= 2) {
+          const a = cleanPts[cleanPts.length - 2];
+          const b = cleanPts[cleanPts.length - 1];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const segLen = Math.hypot(dx, dz);
+          if (segLen > 0.5) {
+            const ux = dx / segLen;
+            const uz = dz / segLen;
+            const lx = uz;
+            const lz = -ux;
+
+            const stopX = b.x - ux * 0.45;
+            const stopZ = b.z - uz * 0.45;
+            whiteMarkGeoms.push(
+              makeQuadXZ(stopX, stopZ, ux, uz, 0.45, lane.width - 0.35, 0.018)
+            );
+            const cwX = b.x + ux * 1.4;
+            const cwZ = b.z + uz * 1.4;
+            const stripeCount = 3;
+            const stepW = lane.width / stripeCount;
+            for (let s = 0; s < stripeCount; s++) {
+              const off = (s - (stripeCount - 1) * 0.5) * stepW;
+              whiteMarkGeoms.push(
+                makeQuadXZ(cwX + lx * off, cwZ + lz * off, ux, uz, 2.1, 0.40, 0.017)
+              );
+            }
+          }
+        }
+      }
+    }
+
+    // Median strip kerb (black/white) + planted shrubs between opposing carriageways (once per corridor)
+    if (medLane && medLane.shape.length >= 2 && !medLane.is_pocket) {
+      const pairKey = [medLane.from_node, medLane.to_node].sort().join("--");
+      if (!seenMedianCorridors.has(pairKey)) {
+        seenMedianCorridors.add(pairKey);
+        // Median sits just inside rightmost edge of main lane
+        const medOffset = -medLane.width * 0.5 - 0.05;
+        const medKerb = buildStripedKerb3D(
+          medLane.shape,
+          medOffset,
+          0.38,
+          0.14,
+          1.8,
+          0x22262e,
+          0xc8cfd8,
+          52.0,
+          18.0
         );
-        // Crosswalk stripes just downstream of stop bar (in junction apron)
-        const cwCenterX = bx + ux * 1.4;
-        const cwCenterZ = bz + uz * 1.4;
-        const stripeCount = 3;
-        const stepW = lane.width / stripeCount;
-        for (let s = 0; s < stripeCount; s++) {
-          const offset = (s - (stripeCount - 1) * 0.5) * stepW;
-          whiteMarkGeoms.push(
-            makeQuadXZ(
-              cwCenterX + lx * offset,
-              cwCenterZ + lz * offset,
-              ux,
-              uz,
-              2.1,
-              0.42,
-              0.014
-            )
-          );
+        if (medKerb) kerbGeoms.push(medKerb);
+
+        // Low planted shrubs every 14m along median away from junctions/pockets
+        const cleanMed = cleanPolylineXZ(medLane.shape);
+        if (cleanMed.length >= 2) {
+          const sampler = samplePolyline(cleanMed);
+          for (let s = 56.0; s < sampler.totalLength - 22.0; s += 14.0) {
+            const pt = sampler.at(s);
+            const mx = pt.x + pt.lx * medOffset;
+            const mz = pt.z + pt.lz * medOffset;
+            const bush = new THREE.BoxGeometry(0.45, 0.42, 1.8);
+            bush.rotateY(Math.atan2(pt.ux, pt.uz));
+            bush.translate(mx, 0.34, mz);
+            medianPlantGeoms.push(toColoredNonIndexed(bush, s % 28 < 14 ? 0x2d6a3e : 0x3b7d48));
+            bush.dispose();
+          }
         }
       }
     }
   }
 
-  const addMergedLayer = (
+  const addMergedStdLayer = (
     geoms: THREE.BufferGeometry[],
-    color: number,
-    roughness: number,
+    mat: THREE.Material,
     receiveShadow: boolean,
+    castShadow: boolean,
     targetGroup: THREE.Group = root
   ) => {
     if (geoms.length === 0) return null;
     const normalized = geoms.map((g) => (g.index ? g.toNonIndexed() : g));
     const merged = track(mergeGeometries(normalized, false));
     for (const g of geoms) g.dispose();
-    const mat = track(
-      new THREE.MeshStandardMaterial({
-        color,
-        roughness,
-        metalness: 0.05,
-      })
-    );
     const mesh = new THREE.Mesh(merged, mat);
     mesh.receiveShadow = receiveShadow;
+    mesh.castShadow = castShadow;
     targetGroup.add(mesh);
     return mesh;
   };
 
+  // Asphalt PBR material (with vertexColors for tyre-track darkening)
+  const asphaltMat = track(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: asphaltMaps.map,
+      normalMap: asphaltMaps.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: asphaltMaps.roughnessMap,
+      roughness: 0.92,
+      metalness: 0.04,
+    })
+  );
+  addMergedStdLayer(asphaltGeoms, asphaltMat, true, false, root);
+
+  const wearMat = track(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.97,
+      metalness: 0.0,
+    })
+  );
+  addMergedStdLayer(wearPatchGeoms, wearMat, true, false, root);
+
+  // Footpaths PBR brick pavement
   const footpathGroup = new THREE.Group();
   root.add(footpathGroup);
-  addMergedLayer(sidewalkGeoms, 0x646b75, 0.92, true, footpathGroup);
-  addMergedLayer(asphaltGeoms, 0x242933, 0.88, true, root);
-  addMergedLayer(whiteMarkGeoms, 0xe2e8f0, 0.75, false, root);
-  addMergedLayer(yellowMarkGeoms, 0xfacc15, 0.75, false, root);
+  const footpathMat = track(
+    new THREE.MeshStandardMaterial({
+      color: 0xb6afa3,
+      map: paverMaps.map,
+      normalMap: paverMaps.normalMap,
+      normalScale: new THREE.Vector2(0.75, 0.75),
+      roughnessMap: paverMaps.roughnessMap,
+      roughness: 0.90,
+      metalness: 0.03,
+    })
+  );
+  addMergedStdLayer(sidewalkGeoms, footpathMat, true, false, footpathGroup);
 
-  // 1b. Pre-built ambulance route tint overlays per edge_id (zero per-tick allocations)
+  // Faded paint road markings (never pure white)
+  const whitePaintMat = track(
+    new THREE.MeshStandardMaterial({ color: 0xcbd2dc, roughness: 0.82, metalness: 0.02 })
+  );
+  const yellowPaintMat = track(
+    new THREE.MeshStandardMaterial({ color: 0xcfa32b, roughness: 0.82, metalness: 0.02 })
+  );
+  addMergedStdLayer(whiteMarkGeoms, whitePaintMat, true, false, root);
+  addMergedStdLayer(yellowMarkGeoms, yellowPaintMat, true, false, root);
+
+  // 3D striped kerbs & median planting
+  const kerbMat = track(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.85,
+      metalness: 0.04,
+    })
+  );
+  addMergedStdLayer(kerbGeoms, kerbMat, true, true, footpathGroup);
+
+  const medianPlantMat = track(
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.90,
+      metalness: 0.0,
+    })
+  );
+  addMergedStdLayer(medianPlantGeoms, medianPlantMat, true, true, footpathGroup);
+
+  // 1b. Pre-built ambulance route tint overlays per edge_id (mitred curves!)
   const routeHighlightGroup = new THREE.Group();
   root.add(routeHighlightGroup);
   const routeHighlightMat = track(
@@ -387,8 +541,11 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
   for (const [edgeId, edgeLanes] of lanesByEdge.entries()) {
     const parts: THREE.BufferGeometry[] = [];
     for (const lane of edgeLanes) {
-      const g = makeRibbonGeometry(lane.shape, lane.width * 0.92, 0.032);
-      if (g) parts.push(g);
+      const g = buildMitredRibbon(lane.shape, lane.width * 0.92, 0.035);
+      if (g) {
+        g.deleteAttribute("uv");
+        parts.push(g);
+      }
     }
     if (parts.length === 0) continue;
     const merged = track(mergeGeometries(parts, false));
@@ -399,7 +556,7 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     edgeRouteMeshes.set(edgeId, mesh);
   }
 
-  // 2. Traffic Signal Poles & Per-Link Lamps (including right-turn arrows)
+  // 2. Traffic Signal Poles & Per-Link Lamps (unchanged contract & visibility)
   const poleGeoms: THREE.BufferGeometry[] = [];
   const housingGeoms: THREE.BufferGeometry[] = [];
 
@@ -431,7 +588,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     })
   );
 
-  // Build arrow geometry (pointing +X in local space -> right turn in driver view) and disc geometry
   const discGeom = track(new THREE.CircleGeometry(0.34, 16));
   const arrowShape = new THREE.Shape();
   arrowShape.moveTo(-0.26, -0.10);
@@ -452,8 +608,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
 
   for (const jid of network.junctions_order) {
     const links: TlsLinkInfo[] = network.tls_links[jid] ?? [];
-
-    // Group by incoming edge (strip _laneIdx) to place one gantry pole per approach curb
     const byApproach = new Map<string, TlsLinkInfo[]>();
     for (const link of links) {
       const edgeId = link.from_lane.replace(/_\d+$/, "");
@@ -463,7 +617,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     }
 
     for (const appLinks of byApproach.values()) {
-      // Sort links from curb (lane 0) to median (lane 2)
       appLinks.sort((a, b) => a.from_lane.localeCompare(b.from_lane));
       const curbLink = appLinks[0];
       const ux = curbLink.dir_vec[0];
@@ -471,7 +624,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
       const lx = uz;
       const lz = -ux;
 
-      // Curb post sits just left of lane 0 behind the stop line
       const postX = curbLink.stop_pos[0] - ux * 1.4 + lx * (curbLink.lane_width * 0.5 + 1.1);
       const postZ = -curbLink.stop_pos[1] - uz * 1.4 + lz * (curbLink.lane_width * 0.5 + 1.1);
 
@@ -479,7 +631,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
       post.translate(postX, 2.9, postZ);
       poleGeoms.push(post.toNonIndexed());
 
-      // Cantilever arm reaching across all 3 approach lanes (toward -left)
       const armSpan = curbLink.lane_width * 3.0 + 1.0;
       const armCx = postX - lx * (armSpan * 0.5);
       const armCz = postZ - lz * (armSpan * 0.5);
@@ -489,7 +640,6 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
       arm.translate(armCx, 5.6, armCz);
       poleGeoms.push(arm.toNonIndexed());
 
-      // Per-link signal head + individual lamp mapped to state[link.index]
       const laneOffsets = new Map<string, number>();
       for (const link of appLinks) {
         const laneCount = laneOffsets.get(link.from_lane) ?? 0;
@@ -508,14 +658,12 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
         housingGeoms.push(box.toNonIndexed());
 
         const lampGeom = link.direction === "r" ? arrowGeom : discGeom;
-        // Front lamp facing oncoming drivers (-ux, 0, -uz)
         const lampFront = new THREE.Mesh(lampGeom, redLampMat);
         lampFront.position.set(headX - ux * 0.20, headY, headZ - uz * 0.20);
         lampFront.rotation.y = Math.atan2(-ux, -uz);
         root.add(lampFront);
         lampRefs.push({ jid, index: link.index, mesh: lampFront });
 
-        // Rear repeater lamp so camera views from behind the stop line also see signal state
         const lampBack = new THREE.Mesh(lampGeom, redLampMat);
         lampBack.position.set(headX + ux * 0.20, headY, headZ + uz * 0.20);
         lampBack.rotation.y = Math.atan2(ux, uz);
@@ -525,14 +673,16 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
     }
   }
 
-  addMergedLayer(poleGeoms, 0x475569, 0.55, false, root);
-  addMergedLayer(housingGeoms, 0x0f172a, 0.6, false, root);
+  const poleMat = track(new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.25 }));
+  const housingMat = track(new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.6, metalness: 0.1 }));
+  for (const g of poleGeoms) g.deleteAttribute("uv");
+  for (const g of housingGeoms) g.deleteAttribute("uv");
+  addMergedStdLayer(poleGeoms, poleMat, false, false, root);
+  addMergedStdLayer(housingGeoms, housingMat, false, false, root);
 
-  // 3. Seeded Scenery: Buildings & Trees strictly off road/junction polygons
-  const buildingsGroup = new THREE.Group();
-  const treesGroup = new THREE.Group();
-  root.add(buildingsGroup);
-  root.add(treesGroup);
+  // 3. Urban Land Parcels (plazas, compounds, compacted earth, neighborhood parks) + Indian Street Life
+  const groundLotsGroup = new THREE.Group();
+  root.add(groundLotsGroup);
 
   const isOffRoad = (px: number, pz: number, clearance: number): boolean => {
     for (const jz of junctionZones) {
@@ -550,86 +700,65 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
   };
 
   const rng = mulberry32(202603);
-  const buildingPalette = [0x64748b, 0x7c8a99, 0x8b7e74, 0x5b6b7c, 0x78716c, 0x6b7f82];
-  const buildingParts: THREE.BufferGeometry[] = [];
-  const treeParts: THREE.BufferGeometry[] = [];
-
   const minX = network.bounds.min_x + 25;
   const maxX = network.bounds.max_x - 25;
   const minZ = -network.bounds.max_y + 25;
   const maxZ = -network.bounds.min_y - 25;
 
-  for (let gx = minX; gx <= maxX; gx += 42) {
-    for (let gz = minZ; gz <= maxZ; gz += 42) {
-      const px = gx + (rng() - 0.5) * 14;
-      const pz = gz + (rng() - 0.5) * 14;
-      const bw = 16 + rng() * 14;
-      const bd = 16 + rng() * 14;
-      const diagClearance = Math.hypot(bw, bd) * 0.5 + 8.0;
-
-      if (isOffRoad(px, pz, diagClearance)) {
-        const bh = 12 + rng() * 34;
-        const col = buildingPalette[Math.floor(rng() * buildingPalette.length)];
-        const bGeom = new THREE.BoxGeometry(bw, bh, bd);
-        bGeom.translate(px, bh * 0.5, pz);
-        buildingParts.push(toColoredNonIndexed(bGeom, col));
-        bGeom.dispose();
-
-        // Small rooftop mechanical unit on taller buildings
-        if (bh > 24) {
-          const cap = new THREE.BoxGeometry(bw * 0.42, 2.5, bd * 0.42);
-          cap.translate(px, bh + 1.25, pz);
-          buildingParts.push(toColoredNonIndexed(cap, 0x334155));
-          cap.dispose();
+  for (let gx = minX; gx <= maxX; gx += 40) {
+    for (let gz = minZ; gz <= maxZ; gz += 40) {
+      const lotW = 34.0 + rng() * 5.0;
+      const lotD = 34.0 + rng() * 5.0;
+      const lotClear = Math.hypot(lotW, lotD) * 0.5 + 4.8;
+      if (isOffRoad(gx, gz, lotClear)) {
+        const roll = rng();
+        if (roll < 0.25) {
+          const park = new THREE.BoxGeometry(lotW, 0.05, lotD);
+          park.translate(gx, 0.005, gz);
+          parkLotGeoms.push(toColoredNonIndexed(park, rng() > 0.5 ? 0x456b3d : 0x4e7544));
+          park.dispose();
+        } else if (roll < 0.65) {
+          const pad = new THREE.BoxGeometry(lotW, 0.06, lotD);
+          pad.translate(gx, 0.01, gz);
+          const padNon = pad.toNonIndexed();
+          pad.dispose();
+          applyWorldPlanarUvs(padNon, 8.0);
+          urbanPadGeoms.push(padNon);
+        } else {
+          const earth = new THREE.BoxGeometry(lotW, 0.04, lotD);
+          earth.translate(gx, 0.0, gz);
+          earthLotGeoms.push(toColoredNonIndexed(earth, rng() > 0.5 ? 0x857058 : 0x76644f));
+          earth.dispose();
         }
-      } else if (isOffRoad(px, pz, 5.8)) {
-        // Tree in clearance buffer along corridors
-        const trunk = new THREE.CylinderGeometry(0.28, 0.38, 2.8, 6);
-        trunk.translate(px, 1.4, pz);
-        treeParts.push(toColoredNonIndexed(trunk, 0x6b4f35));
-        trunk.dispose();
-
-        const crownR = 2.2 + rng() * 1.1;
-        const crown = new THREE.ConeGeometry(crownR, 5.2, 7);
-        crown.translate(px, 4.9, pz);
-        const greenShade = rng() > 0.5 ? 0x2f6f44 : 0x3a7d4c;
-        treeParts.push(toColoredNonIndexed(crown, greenShade));
-        crown.dispose();
       }
     }
   }
 
-  if (buildingParts.length > 0) {
-    const mergedB = track(mergeGeometries(buildingParts, false));
-    for (const p of buildingParts) p.dispose();
-    const bMat = track(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.85,
-        metalness: 0.08,
-      })
-    );
-    const bMesh = new THREE.Mesh(mergedB, bMat);
-    bMesh.castShadow = true;
-    bMesh.receiveShadow = true;
-    buildingsGroup.add(bMesh);
-  }
+  addMergedStdLayer(urbanPadGeoms, footpathMat, true, false, groundLotsGroup);
+  addMergedStdLayer(
+    parkLotGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94 })),
+    true,
+    false,
+    groundLotsGroup
+  );
+  addMergedStdLayer(
+    earthLotGeoms,
+    track(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.97 })),
+    true,
+    false,
+    groundLotsGroup
+  );
 
-  if (treeParts.length > 0) {
-    const mergedT = track(mergeGeometries(treeParts, false));
-    for (const p of treeParts) p.dispose();
-    const tMat = track(
-      new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.9,
-        metalness: 0.0,
-      })
-    );
-    const tMesh = new THREE.Mesh(mergedT, tMat);
-    tMesh.castShadow = true;
-    tMesh.receiveShadow = true;
-    treesGroup.add(tMesh);
-  }
+  const streetLife = buildIndianStreetLife(
+    network,
+    lanesByEdge,
+    isOffRoad,
+    plasterMaps,
+    rng,
+    track
+  );
+  root.add(streetLife.root);
 
   const updateSignals = (signals: Record<string, SignalState>) => {
     for (const ref of lampRefs) {
@@ -647,19 +776,8 @@ export function buildCityScene(network: NetworkPayload): CityBuildResult {
   };
 
   const setQuality = (preset: QualityPreset) => {
-    if (preset === "low") {
-      buildingsGroup.visible = false;
-      treesGroup.visible = false;
-      footpathGroup.visible = false;
-    } else if (preset === "medium") {
-      buildingsGroup.visible = true;
-      treesGroup.visible = false;
-      footpathGroup.visible = true;
-    } else {
-      buildingsGroup.visible = true;
-      treesGroup.visible = true;
-      footpathGroup.visible = true;
-    }
+    footpathGroup.visible = preset !== "low";
+    streetLife.setQuality(preset);
   };
 
   const updateAmbulanceRoutes = (routes: Record<string, string[]>) => {

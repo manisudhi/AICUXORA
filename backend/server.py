@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Response, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from env.config import ROOT, SCENARIOS
+from env.config import ALL_SCENARIOS, ROOT
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -87,7 +87,7 @@ class _ServerState:
         self.latest_tick_json: str | None = None
         self.status: dict[str, Any] = {
             "controller": "fixed",
-            "scenario": "mixed",
+            "scenario": "peak",
             "seed": 0,
             "speed": 1.0,
             "paused": False,
@@ -172,7 +172,7 @@ async def _pump_frames() -> None:
 async def lifespan(app: FastAPI):
     # Preload network geometry once so GET /network is instant
     get_network_payload()
-    sim = SimManager(initial_scenario="mixed", initial_seed=0, initial_controller="fixed")
+    sim = SimManager(initial_scenario="peak", initial_seed=0, initial_controller="fixed")
     sim.start()
     _state.sim = sim
     _state.pump_task = asyncio.create_task(_pump_frames())
@@ -217,7 +217,7 @@ async def get_status() -> dict[str, Any]:
     return {
         "controllers": list(ALL_CONTROLLERS),
         "available_controllers": available_controllers(),
-        "scenarios": list(SCENARIOS),
+        "scenarios": list(ALL_SCENARIOS),
         "checkpoint_exists": checkpoint_exists(),
         "controller": _state.status["controller"],
         "scenario": _state.status["scenario"],

@@ -1,8 +1,9 @@
-"""Build the 2x3 left-hand SUMO network with right-turn pockets and 4-phase signals."""
+"""Build the 2x3 staggered, curved left-hand SUMO network with right-turn pockets and 4-phase signals."""
 
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
@@ -17,52 +18,55 @@ from scripts.sumo_setup import ensure_sumo_tools_on_path, get_binary  # noqa: E4
 ensure_sumo_tools_on_path()
 import sumolib  # type: ignore  # noqa: E402
 
+# Staggered <= 25 m from nominal 300 m grid (preserving J4.x < J1.x and ~300 m curved arc lengths)
 JUNCTIONS = {
-    "J1": (0.0, 300.0),
-    "J2": (300.0, 300.0),
-    "J3": (600.0, 300.0),
-    "J4": (0.0, 0.0),
-    "J5": (300.0, 0.0),
-    "J6": (600.0, 0.0),
+    "J1": (0.0, 310.0),
+    "J2": (296.0, 294.0),
+    "J3": (592.0, 308.0),
+    "J4": (-4.0, 12.0),
+    "J5": (293.0, -4.0),
+    "J6": (590.0, 10.0),
 }
 
+# Boundary nodes: offset laterally + tuned radial distance so curved corridors sweep strongly (~28-35m)
+# while preserving pos="240" right-turn pocket (.240) and <= 5% shape length on all 58 edges.
 BOUNDARY_NODES = {
-    "N1": (0.0, 600.0),
-    "N2": (300.0, 600.0),
-    "N3": (600.0, 600.0),
-    "S4": (0.0, -300.0),
-    "S5": (300.0, -300.0),
-    "S6": (600.0, -300.0),
-    "W1": (-300.0, 300.0),
-    "W4": (-300.0, 0.0),
-    "E3": (900.0, 300.0),
-    "E6": (900.0, 0.0),
+    "N1": (-28.0, 603.0),
+    "N2": (324.0, 587.0),
+    "N3": (566.0, 601.0),
+    "S4": (24.0, -281.0),
+    "S5": (266.0, -297.0),
+    "S6": (618.0, -283.0),
+    "W1": (-294.0, 336.0),
+    "W4": (-298.0, -14.0),
+    "E3": (886.0, 282.0),
+    "E6": (884.0, 36.0),
 }
 
-# Undirected road segments: (node_a, node_b)
-ROAD_LINKS = [
-    # Horizontal north row (y=300)
-    ("W1", "J1"),
-    ("J1", "J2"),
-    ("J2", "J3"),
-    ("J3", "E3"),
-    # Horizontal south row (y=0)
-    ("W4", "J4"),
-    ("J4", "J5"),
-    ("J5", "J6"),
-    ("J6", "E6"),
-    # Vertical col 1 (x=0)
-    ("N1", "J1"),
-    ("J1", "J4"),
-    ("J4", "S4"),
-    # Vertical col 2 (x=300)
-    ("N2", "J2"),
-    ("J2", "J5"),
-    ("J5", "S5"),
-    # Vertical col 3 (x=600)
-    ("N3", "J3"),
-    ("J3", "J6"),
-    ("J6", "S6"),
+# Undirected road segments: (node_a, node_b, bend_amplitude_m, s_curve_mode)
+ROAD_LINKS: list[tuple[str, str, float, str]] = [
+    # Horizontal north row
+    ("W1", "J1", -16.0, "sweep"),
+    ("J1", "J2", 10.0, "scurve"),
+    ("J2", "J3", -10.0, "scurve"),
+    ("J3", "E3", 18.0, "sweep"),
+    # Horizontal south row
+    ("W4", "J4", 18.0, "sweep"),
+    ("J4", "J5", -10.0, "scurve"),
+    ("J5", "J6", 10.0, "scurve"),
+    ("J6", "E6", -18.0, "sweep"),
+    # Vertical col 1
+    ("N1", "J1", 18.0, "sweep"),
+    ("J1", "J4", 9.0, "scurve"),
+    ("J4", "S4", -18.0, "sweep"),
+    # Vertical col 2
+    ("N2", "J2", -16.0, "sweep"),
+    ("J2", "J5", -9.0, "scurve"),
+    ("J5", "S5", 16.0, "sweep"),
+    # Vertical col 3
+    ("N3", "J3", 18.0, "sweep"),
+    ("J3", "J6", 9.0, "scurve"),
+    ("J6", "S6", -18.0, "sweep"),
 ]
 
 NEIGHBORS = {
@@ -78,12 +82,102 @@ GREEN_DURATIONS = {0: 25, 1: 25, 2: 15, 3: 15}
 YELLOW_DURATION = 3
 ALL_RED_DURATION = 2
 
+# Original pre-Stage-1 compiled SUMO edge lengths (Contract preservation for trained MARL)
+ORIG_LENGTH_INTERNAL_MAIN = 221.5
+ORIG_LENGTH_ENTRY_MAIN = 236.0
+ORIG_LENGTH_POCKET = 41.5
+ORIG_LENGTH_EXIT = 285.5
+
+
+def _original_edge_length(eid: str) -> float:
+    if eid.endswith(".240"):
+        return ORIG_LENGTH_POCKET
+    _, dst = eid.split("_to_", 1)
+    if dst in JUNCTIONS:
+        src, _ = eid.split("_to_", 1)
+        return ORIG_LENGTH_INTERNAL_MAIN if src in JUNCTIONS else ORIG_LENGTH_ENTRY_MAIN
+    return ORIG_LENGTH_EXIT
+
+
+def _node_coord(nid: str) -> tuple[float, float]:
+    return JUNCTIONS[nid] if nid in JUNCTIONS else BOUNDARY_NODES[nid]
+
+
+def _cardinal_dir(ax: float, ay: float, bx: float, by: float) -> tuple[float, float]:
+    dx = bx - ax
+    dy = by - ay
+    if abs(dx) >= abs(dy):
+        return (1.0, 0.0) if dx >= 0 else (-1.0, 0.0)
+    return (0.0, 1.0) if dy >= 0 else (0.0, -1.0)
+
+
+def _polyline_length(pts: list[tuple[float, float]]) -> float:
+    return sum(
+        math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1])
+        for i in range(len(pts) - 1)
+    )
+
+
+def _corridor_polyline(
+    u: str,
+    v: str,
+    bend_amp: float,
+    mode: str,
+    n_samples: int = 16,
+) -> list[tuple[float, float]]:
+    """Build smooth curved centerline from u -> v keeping last >=60m before every TLS straight."""
+    ax, ay = _node_coord(u)
+    bx, by = _node_coord(v)
+    ux, uy = _cardinal_dir(ax, ay, bx, by)
+    px, py = -uy, ux  # left normal
+
+    # Keep 78 m straight from each junction center (~14.5 m internal + >60 m before stop line)
+    lead_u = 78.0 if u in JUNCTIONS else 26.0
+    lead_v = 78.0 if v in JUNCTIONS else 26.0
+
+    p1x, p1y = ax + ux * lead_u, ay + uy * lead_u
+    p2x, p2y = bx - ux * lead_v, by - uy * lead_v
+
+    span = math.hypot(p2x - p1x, p2y - p1y)
+    # Cubic Hermite tangent length
+    h = span * 0.42
+    m0x, m0y = ux * h, uy * h
+    m1x, m1y = ux * h, uy * h
+
+    pts: list[tuple[float, float]] = [(ax, ay)]
+    for i in range(n_samples + 1):
+        t = i / n_samples
+        t2 = t * t
+        t3 = t2 * t
+        h00 = 2 * t3 - 3 * t2 + 1
+        h10 = t3 - 2 * t2 + t
+        h01 = -2 * t3 + 3 * t2
+        h11 = t3 - t2
+        x = h00 * p1x + h10 * m0x + h01 * p2x + h11 * m1x
+        y = h00 * p1y + h10 * m0y + h01 * p2y + h11 * m1y
+
+        # Tapered smooth curve offset inside (0, 1) preserving tangents at ends (sin^2(pi*t))
+        envelope = math.sin(math.pi * t) ** 2
+        if mode == "scurve":
+            offset = bend_amp * envelope * math.sin(2.0 * math.pi * t)
+        else:
+            offset = bend_amp * envelope
+        x += px * offset
+        y += py * offset
+        pts.append((round(x, 2), round(y, 2)))
+    pts.append((bx, by))
+    return pts
+
+
+def _format_shape(pts: list[tuple[float, float]]) -> str:
+    return " ".join(f"{x:.2f},{y:.2f}" for x, y in pts)
+
 
 def _write_nodes_and_edges(tmp_dir: Path) -> tuple[Path, Path]:
     nod_path = tmp_dir / "grid.nod.xml"
     edg_path = tmp_dir / "grid.edg.xml"
 
-    nod_lines = ['<nodes>']
+    nod_lines = ["<nodes>"]
     for jid, (x, y) in JUNCTIONS.items():
         nod_lines.append(
             f'    <node id="{jid}" x="{x:.1f}" y="{y:.1f}" type="traffic_light" tl="{jid}"/>'
@@ -92,25 +186,28 @@ def _write_nodes_and_edges(tmp_dir: Path) -> tuple[Path, Path]:
         nod_lines.append(
             f'    <node id="{nid}" x="{x:.1f}" y="{y:.1f}" type="priority"/>'
         )
-    nod_lines.append('</nodes>')
+    nod_lines.append("</nodes>")
     nod_path.write_text("\n".join(nod_lines) + "\n", encoding="utf-8")
 
-    edg_lines = ['<edges>']
-    for u, v in ROAD_LINKS:
-        for src, dst in ((u, v), (v, u)):
+    edg_lines = ["<edges>"]
+    for u, v, bend_amp, mode in ROAD_LINKS:
+        pts_uv = _corridor_polyline(u, v, bend_amp, mode)
+        pts_vu = list(reversed(pts_uv))
+        for src, dst, pts in ((u, v, pts_uv), (v, u, pts_vu)):
             eid = f"{src}_to_{dst}"
+            shape_str = _format_shape(pts)
             if dst in JUNCTIONS:
                 # 2 lanes upstream (>=200m) + dedicated 3rd right-turn pocket at stop line
                 edg_lines.append(
-                    f'    <edge id="{eid}" from="{src}" to="{dst}" numLanes="2" speed="13.89" width="3.5">'
+                    f'    <edge id="{eid}" from="{src}" to="{dst}" numLanes="2" speed="13.89" width="3.5" shape="{shape_str}">'
                 )
                 edg_lines.append('        <split pos="240" lanes="0 1 2"/>')
-                edg_lines.append('    </edge>')
+                edg_lines.append("    </edge>")
             else:
                 edg_lines.append(
-                    f'    <edge id="{eid}" from="{src}" to="{dst}" numLanes="2" speed="13.89" width="3.5"/>'
+                    f'    <edge id="{eid}" from="{src}" to="{dst}" numLanes="2" speed="13.89" width="3.5" shape="{shape_str}"/>'
                 )
-    edg_lines.append('</edges>')
+    edg_lines.append("</edges>")
     edg_path.write_text("\n".join(edg_lines) + "\n", encoding="utf-8")
     return nod_path, edg_path
 
@@ -141,6 +238,41 @@ def _verify_no_conflicts(net_xml: Path, jid: str, state: str, phase_idx: int) ->
                 )
 
 
+def _apply_explicit_lengths_and_verify_shapes(net_xml: Path) -> None:
+    """Verify compiled geometric shape lengths <= 5% of original and set explicit original lengths."""
+    tree = ET.parse(net_xml)
+    root = tree.getroot()
+    max_pct = 0.0
+    worst_edge = ""
+
+    for edge in root.findall("edge"):
+        eid = edge.attrib.get("id", "")
+        if not eid or eid.startswith(":"):
+            continue
+        orig_len = _original_edge_length(eid)
+        lanes = edge.findall("lane")
+        for lane in lanes:
+            shape_str = lane.attrib.get("shape", "")
+            pts = [
+                (float(x), float(y))
+                for tok in shape_str.split()
+                for x, y in [tok.split(",")]
+            ]
+            geom_len = _polyline_length(pts)
+            pct = abs(geom_len - orig_len) / orig_len * 100.0
+            if pct > max_pct:
+                max_pct = pct
+                worst_edge = f"{eid} (geom={geom_len:.2f}m vs orig={orig_len:.2f}m, {pct:.2f}%)"
+            if pct > 5.0:
+                raise RuntimeError(
+                    f"Edge {eid} shape length {geom_len:.2f}m differs by {pct:.2f}% (>5%) from original {orig_len:.2f}m"
+                )
+            lane.attrib["length"] = f"{orig_len:.2f}"
+
+    tree.write(net_xml, encoding="utf-8", xml_declaration=True)
+    print(f"Verified all edge shapes within 5% of original lengths (max delta: {worst_edge}).")
+
+
 def build_network() -> tuple[Path, Path]:
     sumo_net_dir = ROOT / "sumo_net"
     tmp_dir = sumo_net_dir / "tmp"
@@ -168,7 +300,7 @@ def build_network() -> tuple[Path, Path]:
 
     net = sumolib.net.readNet(str(initial_net))
     tls_metadata: dict[str, dict] = {}
-    tll_lines = ['<tlLogics>']
+    tll_lines = ["<tlLogics>"]
 
     for jid in sorted(JUNCTIONS.keys()):
         tls = net.getTLS(jid)
@@ -195,8 +327,6 @@ def build_network() -> tuple[Path, Path]:
         if any(item is None for item in link_info):
             raise RuntimeError(f"Unmapped link indices at {jid}: {link_info}")
 
-        # Build the 4 contract green states:
-        # 0 = EW through+left, 1 = NS through+left, 2 = EW protected right, 3 = NS protected right
         green_states = {}
         yellow_states = {}
         for phase_idx in range(4):
@@ -229,7 +359,7 @@ def build_network() -> tuple[Path, Path]:
             tll_lines.append(
                 f'        <phase duration="{ALL_RED_DURATION}" state="{all_red}"/>'
             )
-        tll_lines.append('    </tlLogic>')
+        tll_lines.append("    </tlLogic>")
 
         tls_metadata[jid] = {
             "num_links": n_links,
@@ -240,7 +370,7 @@ def build_network() -> tuple[Path, Path]:
             "links": link_info,
         }
 
-    tll_lines.append('</tlLogics>')
+    tll_lines.append("</tlLogics>")
     tll_path = tmp_dir / "grid.tll.xml"
     tll_path.write_text("\n".join(tll_lines) + "\n", encoding="utf-8")
 
@@ -260,7 +390,8 @@ def build_network() -> tuple[Path, Path]:
         text=True,
     )
 
-    # Final verification on compiled network
+    _apply_explicit_lengths_and_verify_shapes(final_net)
+
     verified_net = sumolib.net.readNet(str(final_net))
     if len(verified_net.getTrafficLights()) != 6:
         raise RuntimeError(f"Expected 6 traffic lights, got {len(verified_net.getTrafficLights())}")
@@ -287,7 +418,7 @@ def build_network() -> tuple[Path, Path]:
         + "\n",
         encoding="utf-8",
     )
-    print(f"Built {final_net} and {phases_json} successfully (6 TLS, conflict-free).")
+    print(f"Built {final_net} and {phases_json} successfully (6 TLS, curved organic geometry, conflict-free).")
     return final_net, phases_json
 
 

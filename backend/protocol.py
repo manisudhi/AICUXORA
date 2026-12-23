@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from env.config import ROOT, SCENARIOS
+from env.config import ALL_SCENARIOS, ROOT
 
 ALL_CONTROLLERS: tuple[str, ...] = (
     "fixed",
@@ -68,10 +68,10 @@ def parse_client_command(raw: str) -> tuple[dict[str, Any] | None, str | None]:
         return {"cmd": "spawn_ambulance"}, None
 
     if cmd == "reset":
-        scenario = data.get("scenario", "mixed")
+        scenario = data.get("scenario", "peak")
         seed = data.get("seed", 0)
-        if not isinstance(scenario, str) or scenario not in SCENARIOS:
-            return None, f"Unknown scenario '{scenario}'. Expected one of {SCENARIOS}."
+        if not isinstance(scenario, str) or scenario not in ALL_SCENARIOS:
+            return None, f"Unknown scenario '{scenario}'. Expected one of {ALL_SCENARIOS}."
         if isinstance(seed, bool) or not isinstance(seed, int):
             try:
                 seed = int(seed)

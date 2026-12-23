@@ -29,6 +29,7 @@ SCENARIOS: tuple[str, ...] = (
     "spillback_stress",
     "ambulance_frequent",
 )
+ALL_SCENARIOS: tuple[str, ...] = ("peak",) + SCENARIOS
 TRAIN_SEEDS: tuple[int, ...] = (0, 1, 2, 3, 4)
 TEST_SEEDS: tuple[int, ...] = (100, 101, 102, 103, 104)
 

@@ -334,6 +334,10 @@ class TrafficEnv:
         self._preemption[junction] = bool(active)
 
     def _resolve_route_file(self, scenario: str, seed: int, split: str) -> Path:
+        if scenario == "peak":
+            peak_path = ROOT / "sumo_net" / "demand" / "peak" / f"peak_seed{seed}.rou.xml"
+            if peak_path.exists():
+                return peak_path
         manifest = json.loads(DEMAND_MANIFEST_PATH.read_text(encoding="utf-8"))
         split_files = manifest.get("files", {}).get(split, {})
         entry = split_files.get(scenario, {}).get(str(seed))

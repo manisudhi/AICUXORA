@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from env.config import JUNCTIONS, SCENARIOS  # noqa: E402
+from env.config import ALL_SCENARIOS, JUNCTIONS  # noqa: E402
 
 HOST = "127.0.0.1"
 PORT = 8000
@@ -118,7 +118,7 @@ async def run_checks() -> int:
         st_res = await client.get(f"{BASE_HTTP}/status")
         assert st_res.status_code == 200
         st = st_res.json()
-        assert set(st["scenarios"]) == set(SCENARIOS)
+        assert set(st["scenarios"]) == set(ALL_SCENARIOS)
         assert "fixed" in st["available_controllers"]
         assert "actuated" in st["available_controllers"]
         assert "maxpressure" in st["available_controllers"]

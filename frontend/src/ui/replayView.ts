@@ -41,8 +41,8 @@ function createPane(
   renderer.setSize(w, h, false);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0xb8cde0);
-  scene.fog = new THREE.Fog(0xb8cde0, 850, 2200);
+  scene.background = new THREE.Color(0xd7c4ae);
+  scene.fog = new THREE.FogExp2(0xd8c6b2, 0.00052);
 
   const camera = new THREE.PerspectiveCamera(50, w / h, 1.0, 4000);
   const cx = network.bounds.center[0];
@@ -55,12 +55,12 @@ function createPane(
   camera.position.set(cx, 440, cz + 490);
   controls.update();
 
-  scene.add(new THREE.HemisphereLight(0xeef6ff, 0x3b473d, 0.95));
-  const sun = new THREE.DirectionalLight(0xfff7e8, 1.35);
-  sun.position.set(cx + 260, 460, cz + 240);
+  scene.add(new THREE.HemisphereLight(0xffe9d4, 0x4b4238, 0.78));
+  const sun = new THREE.DirectionalLight(0xffdfb4, 1.65);
+  sun.position.set(cx - 230, 155, cz + 185);
   scene.add(sun);
 
-  const city = buildCityScene(network);
+  const city = buildCityScene(network, renderer.capabilities.getMaxAnisotropy());
   city.setQuality("medium");
   scene.add(city.root);
 

@@ -25,7 +25,7 @@
     104
   ],
   "total_runs": 175,
-  "elapsed_sec": 87.69,
+  "elapsed_sec": 1026.62,
   "demand_hashes": {
     "cars_light:seed100": "60908d43842a9d1348954283b608258bf6274550deca5c3bbef730ba7fad9e7d",
     "cars_light:seed101": "3cda508a6d36af47e6476b5b89f0c9f7cad52aef0e4d69c51ad5ef52b3f23ab4",

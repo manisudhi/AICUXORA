@@ -185,6 +185,17 @@ SCENARIO_SPECS = {
         },
         "asymmetric": False,
     },
+    "peak": {
+        "veh_per_hour": 4100,
+        "weights": {
+            "two_wheeler": 0.48,
+            "auto_rickshaw": 0.27,
+            "car": 0.17,
+            "bus": 0.06,
+            "ambulance": 0.02,
+        },
+        "asymmetric": True,
+    },
 }
 
 ENTRY_EDGES = [
@@ -430,7 +441,7 @@ def generate_all() -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate SUMO train/test demand files.")
-    parser.add_argument("--scenario", choices=SCENARIOS, help="Optional single scenario.")
+    parser.add_argument("--scenario", choices=tuple(SCENARIO_SPECS.keys()), help="Optional single scenario.")
     parser.add_argument("--seed", type=int, help="Optional single seed.")
     parser.add_argument("--out", type=Path, help="Optional output .rou.xml path.")
     args = parser.parse_args()

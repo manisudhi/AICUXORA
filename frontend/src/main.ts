@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { RGBELoader } from "three/examples/jsm/loaders/RGBELoader.js";
 import { SimWsClient, type ConnectionState } from "./net/wsClient";
 import { buildCityScene, type CityBuildResult } from "./scene/city";
 import { VehicleManager } from "./scene/vehicles";
@@ -57,6 +58,24 @@ const btnReset = document.getElementById("btn-reset") as HTMLButtonElement;
 const btnSpawnAmb = document.getElementById("btn-spawn-amb") as HTMLButtonElement;
 const signalsGrid = document.getElementById("signals-grid") as HTMLDivElement;
 const toastEl = document.getElementById("toast") as HTMLDivElement;
+const loadingOverlay = document.getElementById("loading-overlay") as HTMLDivElement;
+const loadingFill = document.getElementById("loading-fill") as HTMLDivElement;
+const loadingStatus = document.getElementById("loading-status") as HTMLElement;
+
+THREE.DefaultLoadingManager.onProgress = (url, loaded, total) => {
+  const pct = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 50;
+  loadingFill.style.width = `${Math.max(12, pct)}%`;
+  const shortName = url.split("/").pop() || "asset";
+  loadingStatus.textContent = `Loaded ${loaded}/${total}: ${shortName}`;
+};
+THREE.DefaultLoadingManager.onLoad = () => {
+  loadingFill.style.width = "100%";
+  loadingStatus.textContent = "Ready";
+  window.setTimeout(() => loadingOverlay.classList.add("hidden"), 250);
+};
+THREE.DefaultLoadingManager.onError = (url) => {
+  loadingStatus.textContent = `Asset fallback used for ${url.split("/").pop() || url}`;
+};
 
 const kpiChart = new KpiHistoryChart(
   document.getElementById("kpi-chart") as HTMLCanvasElement
@@ -81,7 +100,7 @@ function showToast(msg: string): void {
   toastTimer = window.setTimeout(() => toastEl.classList.add("hidden"), 4500);
 }
 
-// Renderer (SRGBColorSpace + NeutralToneMapping, no bloom, balanced shadows)
+// Renderer (SRGBColorSpace + NeutralToneMapping, no bloom, balanced late-afternoon shadows)
 const renderer = new THREE.WebGLRenderer({
   canvas,
   antialias: true,
@@ -89,14 +108,14 @@ const renderer = new THREE.WebGLRenderer({
 });
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.NeutralToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMappingExposure = 0.96;
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.setSize(window.innerWidth, window.innerHeight);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0xb8cde0);
-scene.fog = new THREE.Fog(0xb8cde0, 850, 2200);
+scene.background = new THREE.Color(0xd7c4ae);
+scene.fog = new THREE.FogExp2(0xd8c6b2, 0.00052);
 
 const camera = new THREE.PerspectiveCamera(
   50,
@@ -111,22 +130,44 @@ controls.maxPolarAngle = Math.PI * 0.47;
 controls.minDistance = 20;
 controls.maxDistance = 1600;
 
-const hemiLight = new THREE.HemisphereLight(0xeef6ff, 0x3b473d, 0.95);
+const hemiLight = new THREE.HemisphereLight(0xffe9d4, 0x4b4238, 0.72);
 scene.add(hemiLight);
 
-const sunLight = new THREE.DirectionalLight(0xfff7e8, 1.45);
-sunLight.position.set(820, 480, -180);
+const SUN_OFFSET = new THREE.Vector3(-230, 155, 185);
+const sunLight = new THREE.DirectionalLight(0xffdfb4, 1.78);
+sunLight.position.copy(SUN_OFFSET);
 sunLight.castShadow = true;
 sunLight.shadow.mapSize.set(1024, 1024);
-sunLight.shadow.camera.left = -650;
-sunLight.shadow.camera.right = 650;
-sunLight.shadow.camera.top = 650;
-sunLight.shadow.camera.bottom = -650;
-sunLight.shadow.camera.near = 50;
-sunLight.shadow.camera.far = 1800;
-sunLight.shadow.bias = -0.0005;
+sunLight.shadow.camera.left = -280;
+sunLight.shadow.camera.right = 280;
+sunLight.shadow.camera.top = 280;
+sunLight.shadow.camera.bottom = -280;
+sunLight.shadow.camera.near = 20;
+sunLight.shadow.camera.far = 900;
+sunLight.shadow.bias = -0.0006;
+sunLight.shadow.normalBias = 0.04;
 scene.add(sunLight);
 scene.add(sunLight.target);
+
+// CC0 1K HDRI Sky + PMREM Environment map for realistic vehicle/asphalt reflections
+const pmremGenerator = new THREE.PMREMGenerator(renderer);
+pmremGenerator.compileEquirectangularShader();
+new RGBELoader().load(
+  "/hdri/belfast_sunset_puresky_1k.hdr",
+  (hdrTex) => {
+    hdrTex.mapping = THREE.EquirectangularReflectionMapping;
+    const envRt = pmremGenerator.fromEquirectangular(hdrTex);
+    scene.environment = envRt.texture;
+    scene.environmentIntensity = 0.72;
+    scene.background = hdrTex;
+    scene.backgroundIntensity = 0.85;
+    pmremGenerator.dispose();
+  },
+  undefined,
+  () => {
+    pmremGenerator.dispose();
+  }
+);
 
 const vehicleManager = new VehicleManager();
 scene.add(vehicleManager.root);
@@ -139,6 +180,8 @@ let currentSpeed = 1.0;
 let currentController: string = "fixed";
 let isPaused = false;
 let followAmbulance = false;
+
+window.setTimeout(() => loadingOverlay.classList.add("hidden"), 6000);
 
 // Active ambulance corridor timer tracking (sim seconds from first appearance)
 const activeAmbFirstSeen = new Map<string, number>();
@@ -370,9 +413,9 @@ async function bootstrap(): Promise<void> {
     -network.bounds.center[1]
   );
   sunLight.target.position.copy(networkCenter);
-  sunLight.position.set(networkCenter.x + 260, 460, networkCenter.z + 240);
+  sunLight.position.copy(networkCenter).add(SUN_OFFSET);
 
-  city = buildCityScene(network);
+  city = buildCityScene(network, renderer.capabilities.getMaxAnisotropy());
   scene.add(city.root);
   replayCtrl = new JudgeReplayController(network);
   buildJunctionCards(network.junctions_order);
@@ -437,8 +480,13 @@ btnOverview.addEventListener("click", () => {
 btnFollowAmb.addEventListener("click", () => {
   followAmbulance = !followAmbulance;
   btnFollowAmb.classList.toggle("active", followAmbulance);
-  if (followAmbulance && !vehicleManager.getActiveAmbulancePosition()) {
+  const ambPos = vehicleManager.getActiveAmbulancePosition();
+  if (followAmbulance && !ambPos) {
     showToast("No active ambulance yet — click 'Spawn Ambulance' or wait for one.");
+  } else if (followAmbulance && ambPos && camera.position.distanceTo(controls.target) > 90) {
+    controls.target.copy(ambPos);
+    camera.position.set(ambPos.x + 24, 20, ambPos.z + 28);
+    controls.update();
   }
 });
 
@@ -498,6 +546,16 @@ function animate(): void {
   }
 
   controls.update();
+
+  // Keep directional sun shadows centered cleanly around camera target
+  sunLight.target.position.set(
+    Math.round(controls.target.x / 4) * 4,
+    0,
+    Math.round(controls.target.z / 4) * 4
+  );
+  sunLight.position.copy(sunLight.target.position).add(SUN_OFFSET);
+  sunLight.target.updateMatrixWorld();
+
   renderer.render(scene, camera);
 
   frameCount += 1;
@@ -514,3 +572,30 @@ bootstrap().catch((err) => {
   showToast(err instanceof Error ? err.message : "Failed to initialize 3D viewer.");
 });
 animate();
+
+(window as unknown as Record<string, unknown>).__aicuxoraDebug = {
+  setCamera: (
+    px: number,
+    py: number,
+    pz: number,
+    tx: number,
+    ty: number,
+    tz: number
+  ) => {
+    followAmbulance = false;
+    btnFollowAmb.classList.remove("active");
+    camera.position.set(px, py, pz);
+    controls.target.set(tx, ty, tz);
+    controls.update();
+    renderer.render(scene, camera);
+  },
+  getStats: () => ({
+    fps: Number(fpsValEl.textContent || "0"),
+    drawCalls: renderer.info.render.calls,
+    triangles: renderer.info.render.triangles,
+    quality: currentQuality,
+    simTime: simTimeEl.textContent,
+    vehicleGlbStatus: vehicleManager.getGlbLoadStatus(),
+  }),
+  setQuality: (q: QualityPreset) => applyQuality(q),
+};

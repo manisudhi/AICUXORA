@@ -28,21 +28,22 @@ python run_demo.py
 ```
 
 - Launches the FastAPI + WebSocket backend (`uvicorn backend.server:app`, default `http://127.0.0.1:8000`) and Vite Three.js frontend (default `http://127.0.0.1:5173`), opens the browser automatically, and stops both cleanly on `Ctrl+C`.
+- Defaults to the heavy Indian rush-hour `peak` scenario (`4100 veh/hr`, `120 s` fast warm-up on start/reset) on a curved, staggered 2×3 city network with CC0 GLB vehicles, PBR roads/buildings, HDRI sky lighting, and `MAPPO+Preempt` active.
 - Optional flags: `--port <backend_port>`, `--frontend-port <frontend_port>`, `--no-browser`, `--check`.
-- In the 3D UI, switch live between `Fixed-Time`, `Actuated`, `Max-Pressure`, `MAPPO`, and `MAPPO+Preempt`, trigger `Spawn Ambulance` to inspect corridor preemption, or open **Judge Replay** for the synchronized Fixed-Time vs MAPPO side-by-side comparison (`results/replay/comparison.json.gz`).
+- In the 3D UI, switch live between `Fixed-Time`, `Actuated`, `Max-Pressure`, `MAPPO`, and `MAPPO+Preempt`, switch scenarios (`peak`, `cars_light`, `mixed`, `rush_asymmetric`, `spillback_stress`, `ambulance_frequent`), trigger `Spawn Ambulance` + `Follow Amb`, or open **Judge Replay** for the synchronized Fixed-Time vs MAPPO side-by-side comparison (`results/replay/comparison.json.gz`).
 
 ## Project Structure
 
-- `sumo_net/` — `grid_2x3.net.xml`, `tls_phases.json`, and 50 train/test `.rou.xml` demand files (`sumo_net/demand/train/`, `sumo_net/demand/test/`)
+- `sumo_net/` — Curved `grid_2x3.net.xml`, `tls_phases.json`, 50 train/test `.rou.xml` demand files (`sumo_net/demand/train/`, `sumo_net/demand/test/`), and `peak` rush-hour `.rou.xml` files (`sumo_net/demand/peak/`)
 - `env/` — Multi-agent SUMO environment (`OBS_DIM=107`, `STATE_DIM=656`, safety timing & action masking, unified `MetricsTracker`, reward shaping)
 - `baselines/` — Tuned `Fixed-Time`, `Actuated`, `Max-Pressure`, and `PreemptionWrapper` controllers
 - `marl/` — Custom PyTorch PPO/MAPPO trainer (`Actor`, `CentralCritic`, `LocalCritic`, `RunningMeanStd`, `VecTrafficEnv`, CPU inference `MARLController`)
 - `backend/` — FastAPI + WebSocket simulation server (`server.py`, `sim_process.py`)
-- `frontend/` — Vite + Three.js 3D city renderer, HUD, rolling KPI chart, and Judge Replay view
+- `frontend/` — Vite + Three.js 3D Indian city renderer (`22` CC0 GLBs, `5` PBR texture sets, `1` HDRI in `frontend/public/` — see [docs/ASSETS.md](docs/ASSETS.md)), HUD, rolling KPI chart, and Judge Replay view
 - `checkpoints/` — Trained CPU-loadable policy checkpoints (`ippo_best.pt`, `ippo_coop_best.pt`, `mappo_best.pt`)
-- `scripts/` — Phase smoke tests (`smoke_phase1.py`–`smoke_phase6.py`), `train.py`, `plot_curves.py`, `evaluate_all.py`, `make_report.py`, `record_replay.py`
-- `results/` — Held-out evaluation CSV (`eval.csv`), summary JSON (`eval_summary.json`), plots (`*.png`), `report.md`, and `replay/`
-- `docs/SPEC.md` — Fixed contracts and architecture specification
+- `scripts/` — Phase smoke tests (`smoke_phase1.py`–`smoke_phase6.py`), `build_network.py`, `make_demand.py`, `train.py`, `plot_curves.py`, `evaluate_all.py`, `make_report.py`, `record_replay.py`
+- `results/` — Held-out evaluation CSV (`eval.csv`), `eval_peak.csv`, summary JSON (`eval_summary.json`), plots (`*.png`), `report.md`, `peak_report.md`, and `replay/`
+- `docs/` — [SPEC.md](docs/SPEC.md), [ASSETS.md](docs/ASSETS.md), upgrade screenshots (`docs/screenshots/baseline/`, `stage1/`..`stage7/`)
 - `HANDOFF.md` — Turn-by-turn team handoff log and exact verification commands
 
 ## Reproducing Training, Evaluation & Smoke Tests

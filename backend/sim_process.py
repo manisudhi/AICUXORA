@@ -37,11 +37,12 @@ from marl.infer import MARLController  # noqa: E402
 @dataclass
 class _WorkerState:
     controller_name: str = "fixed"
-    scenario: str = "mixed"
+    scenario: str = "peak"
     seed: int = 0
     speed: float = 1.0
     paused: bool = False
     shutdown: bool = False
+    warming_up: bool = False
     pending_controller: str | None = None
     pending_reset: tuple[str, int] | None = None
     pending_spawn_ambulance: int = 0
@@ -257,7 +258,7 @@ def _apply_controller_switch(
 def _sim_worker_main(
     cmd_queue: mp.Queue,
     frame_queue: mp.Queue,
-    initial_scenario: str = "mixed",
+    initial_scenario: str = "peak",
     initial_seed: int = 0,
     initial_controller: str = "fixed",
     parent_pid: int = 0,
@@ -279,7 +280,29 @@ def _sim_worker_main(
     )
     ctrl = _create_controller(state.controller_name, env=env)
 
+    def _run_fast_warmup(
+        cur_obs: dict[str, Any],
+        cur_info: dict[str, Any],
+        warmup_sec: int = 120,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        if state.scenario != "peak" or warmup_sec <= 0:
+            return cur_obs, cur_info
+        state.warming_up = True
+        try:
+            steps = max(1, warmup_sec // 5)
+            for _ in range(steps):
+                _drain_commands(cmd_queue, state, frame_queue)
+                if state.shutdown or state.pending_reset is not None:
+                    break
+                acts = ctrl.act(cur_obs, cur_info)
+                cur_obs, _, _, cur_info = env.step(acts)
+        finally:
+            state.warming_up = False
+        return cur_obs, cur_info
+
     def on_tick(cur_env: TrafficEnv) -> None:
+        if state.warming_up:
+            return
         step_start = time.monotonic()
         _drain_commands(cmd_queue, state, frame_queue)
         if state.shutdown or state.pending_reset is not None:
@@ -323,6 +346,7 @@ def _sim_worker_main(
         obs, info = env.reset(scenario=state.scenario, seed=state.seed)
         ctrl.reset()
         env.set_sumo_actuated(bool(getattr(ctrl, "uses_sumo_actuated", False)))
+        obs, info = _run_fast_warmup(obs, info, warmup_sec=120)
         _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl))
 
         while not state.shutdown:
@@ -354,6 +378,7 @@ def _sim_worker_main(
                     env.set_preemption(jid, False)
                 ctrl.reset()
                 env.set_sumo_actuated(bool(getattr(ctrl, "uses_sumo_actuated", False)))
+                obs, info = _run_fast_warmup(obs, info, warmup_sec=120)
                 _emit_frame(frame_queue, build_reset_done_message(state.scenario, state.seed))
                 _emit_frame(frame_queue, _build_tick_payload(env, state, ctrl))
                 continue
@@ -394,7 +419,7 @@ class SimManager:
 
     def __init__(
         self,
-        initial_scenario: str = "mixed",
+        initial_scenario: str = "peak",
         initial_seed: int = 0,
         initial_controller: str = "fixed",
     ) -> None:

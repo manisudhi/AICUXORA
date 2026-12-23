@@ -64,8 +64,9 @@
           <h3>Scenario &amp; Demand</h3>
           <div class="form-row">
             <select id="scenario-select">
+              <option value="peak" selected>peak</option>
               <option value="cars_light">cars_light</option>
-              <option value="mixed" selected>mixed</option>
+              <option value="mixed">mixed</option>
               <option value="rush_asymmetric">rush_asymmetric</option>
               <option value="spillback_stress">spillback_stress</option>
               <option value="ambulance_frequent">ambulance_frequent</option>
@@ -172,6 +173,14 @@
         </div>
 
         <div id="replay-summary-bar" class="replay-summary glass"></div>
+      </div>
+
+      <div id="loading-overlay" class="loading-overlay">
+        <div class="loading-card glass">
+          <div class="loading-title">Loading 3D Indian City &amp; Traffic Assets…</div>
+          <div class="loading-track"><div id="loading-fill" class="loading-fill"></div></div>
+          <div id="loading-status" class="loading-status">Initializing network…</div>
+        </div>
       </div>
 
       <div id="toast" class="toast hidden"></div>
